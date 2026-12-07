@@ -243,19 +243,18 @@ export function slugHash(s) {
   return h >>> 0;
 }
 
-/* A hue is one of the subject's dominant ones when its 10-degree bin holds at
-   least this share of the subject's chroma. A palette colour qualifies when
-   it is QUALIFY_DEG or more from every one of them. */
-export const DOMINANT_SHARE = 0.10;
-export const QUALIFY_DEG = 60;
+/* A palette colour qualifies when it is QUALIFY_DEG or more from the
+   subject's single strongest hue -- the centre of the 10-degree bin holding
+   the most chroma. (Measured against every hue over a 10% share at 60
+   degrees, warm skin left only cyan and purple, and 13 of 18 covers came out
+   cyan/purple.) */
+export const QUALIFY_DEG = 30;
 
-/** The centres of the subject's dominant hue bins. */
-export function dominantHues(bins, share = DOMINANT_SHARE) {
-  const total = bins.reduce((a, b) => a + b, 0);
-  if (!total) return [];
-  const out = [];
-  bins.forEach((w, i) => { if (w >= total * share) out.push((i + 0.5) * (360 / HUE_BINS)); });
-  return out;
+/** The centre of the subject's strongest hue bin, or null for a subject with no colour. Ties: the lower bin. */
+export function strongestHue(bins) {
+  let best = -1, w = 0;
+  bins.forEach((v, i) => { if (v > w) { w = v; best = i; } });
+  return best < 0 ? null : (best + 0.5) * (360 / HUE_BINS);
 }
 
 /**
@@ -282,7 +281,7 @@ export function rankPairs(bins, palette = COMIC_PALETTE) {
 
 /**
  * The burst pair. Every pair QUALIFIES whose two colours are each at least
- * QUALIFY_DEG from every dominant subject hue (and, as for every pair, at
+ * QUALIFY_DEG from the subject's strongest hue (and, as for every pair, at
  * least PAIR_MIN_GAP apart); the slug's hash picks one of them -- in rank
  * order, so the list is the same every run -- never the row's place in the
  * sheet. So a given cover always gets the same colours. When nothing
@@ -290,7 +289,8 @@ export function rankPairs(bins, palette = COMIC_PALETTE) {
  */
 export function chooseBurst(bins, { slug = '', palette = COMIC_PALETTE } = {}) {
   const { pairs, scored } = rankPairs(bins, palette);
-  const dominant = dominantHues(bins);
+  const strongest = strongestHue(bins);
+  const dominant = strongest === null ? [] : [strongest];
   const clear = (c) => dominant.every((h) => hueDistance(c.hue, h) >= QUALIFY_DEG);
   const qualifying = pairs.filter((p) => clear(p.A) && clear(p.B));
   const pool = qualifying.length ? qualifying : [pairs[0]];

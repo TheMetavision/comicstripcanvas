@@ -36,7 +36,7 @@ import {
 } from '../../src/scripts/subject-fit.js';
 import {
   COMIC_PALETTE, parseTitleColour, subjectHues, chooseBurst, chooseTitle, standOff, contrastRatio,
-  rankPairs, slugHash, dominantHues,
+  rankPairs, slugHash, strongestHue,
 } from './compose-lib.mjs';
 import { coverPaletteList } from '../../src/scripts/cover-border.js';
 
@@ -361,16 +361,23 @@ say('\n7c. burst and title colours');
     ...Array(100).fill([0, 200, 255, 0])]);
   const bins = subjectHues(warm, 390, 1);
   ok(bins.reduce((a, b) => a + b, 0) > 0 && bins.slice(18).every((v) => v === 0), 'see-through pixels and black do not count; the warm ones do');
-  const dom = dominantHues(bins);
-  ok(dom.length > 0 && dom.every((h) => h < 60), 'the dominant hues are the warm ones', dom.join(', '));
+  const top = strongestHue(bins);
+  ok(top !== null && top < 60, 'the strongest hue is the warm one', top);
+  const tie = new Float64Array(36); tie[3] = 2; tie[20] = 2; tie[30] = 1;
+  ok(strongestHue(tie) === 35 && strongestHue(new Float64Array(36)) === null,
+    'only the single strongest bin counts (a tie goes to the lower bin); no colour at all gives none');
 
-  /* A subject in one narrow green-yellow hue (105°): several pairs qualify. */
-  const two = new Float64Array(36); two[10] = 5;
-  const q = chooseBurst(two, { slug: 'x' });
+  /* Skin at 25° plus a weaker red: only the strongest hue is measured, at 30°. */
+  const skin = new Float64Array(36); skin[2] = 10; skin[35] = 6;   // 25° strongest, 355° weaker
+  const q = chooseBurst(skin, { slug: 'x' });
   const H = (n) => ({ pink: 324, yellow: 57, cyan: 196, red: 0, orange: 30, purple: 271 })[n];
-  const far = (n) => dominantHues(two).every((h) => Math.min(Math.abs(H(n) - h), 360 - Math.abs(H(n) - h)) >= 60);
-  ok(q.qualifying.length > 1 && q.qualifying.every((p) => p.split('/').every(far)), 'only pairs whose colours are both 60° from every dominant hue qualify',
-    q.qualifying.join(', '));
+  const dist = (n, h) => { const d = Math.abs(H(n) - h) % 360; return d > 180 ? 360 - d : d; };
+  ok(q.qualifying.length > 1 && q.qualifying.every((p) => p.split('/').every((n) => dist(n, 25) >= 30)),
+    'only pairs whose colours are both 30° from the strongest hue qualify', q.qualifying.join(', '));
+  ok(q.qualifying.some((p) => p.includes('pink') || p.includes('yellow')),
+    'a weaker hue does not disqualify anything (pink and yellow are back for warm skin)');
+  ok(!q.qualifying.some((p) => p.includes('orange') || p.includes('red')), 'but colours within 30° of the strongest are out');
+  const two = skin;
   ok(rankPairs(two).pairs.every((p) => Math.abs(((p.A.hue - p.B.hue + 540) % 360) - 180) >= 40), 'and every pair keeps its halves 40° apart');
   ok(JSON.stringify(chooseBurst(two, { slug: 'del-boy' })) === JSON.stringify(chooseBurst(Float64Array.from(two), { slug: 'del-boy' })),
     'the same cover always gets the same pair');
@@ -382,11 +389,14 @@ say('\n7c. burst and title colours');
   ok(picks.every((p, i) => p === chooseBurst(two, { slug: SLUGS[i] }).names.slice().sort().join('/')),
     'and the choice depends on the slug only, not on the order the rows come in');
 
-  /* Four dominant hues a quarter-turn apart: nothing can be 60° from all of them. */
-  const all = new Float64Array(36); [0, 9, 18, 27].forEach((i) => { all[i] = 1; });
-  const fbk = chooseBurst(all, { slug: 'anything' });
-  const best = rankPairs(all).pairs[0];
-  ok(fbk.fellBack && fbk.qualifying.length === 0 && fbk.names.slice().sort().join() === [best.A.name, best.B.name].sort().join(),
+  /* With the real palette some pair always clears 30° of a single hue, so the
+     fallback is shown on a narrow palette: three colours all near the
+     subject's hue, none 30° from it. */
+  const narrow = [{ name: 'a', hex: '#ff2000' }, { name: 'b', hex: '#ff8800' }, { name: 'c', hex: '#c00040' }];
+  const warmOnly = new Float64Array(36); warmOnly[2] = 10;
+  const fbk = chooseBurst(warmOnly, { slug: 'anything', palette: narrow });
+  const best = rankPairs(warmOnly, narrow).pairs[0];
+  ok(fbk.fellBack && fbk.qualifying.length === 0 && best && fbk.names.slice().sort().join() === [best.A.name, best.B.name].sort().join(),
     'nothing qualifies: the best-scoring pair is used', fbk.names.join(' + '));
   ok(standOff(0, new Float64Array(36)) === 90, 'nothing to stand off from scores the cap');
 
