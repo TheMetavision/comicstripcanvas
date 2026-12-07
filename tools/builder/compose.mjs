@@ -51,6 +51,7 @@ import {
   waitForRender, dryRunReport, validProductId, uploadKeys, parseTitleColour, chooseBurst, subjectHues,
   chooseTitle,
 } from './compose-lib.mjs';
+import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, '../..');
@@ -255,13 +256,51 @@ export function detectFace(file, { spawn = require('node:child_process').spawnSy
 /* ------------------------------------------------------------- colours */
 
 /** The burst for a row, decided here where it is the sheet's choice and not the builder's. */
-export async function resolveBurst(burst, cutoutPath) {
+export async function resolveBurst(burst, cutoutPath, slug = '') {
   if (burst.mode !== 'auto') return { ...burst };
   const sharp = require('sharp');
   const { data, info } = await sharp(cutoutPath).resize(256, 256, { fit: 'inside' })
     .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  const pick = chooseBurst(subjectHues(data, info.width, info.height));
-  return { mode: 'hex', auto: true, value: [pick.left, pick.right], names: pick.names, scores: pick.scores };
+  const pick = chooseBurst(subjectHues(data, info.width, info.height), { slug });
+  return { mode: 'hex', auto: true, value: [pick.left, pick.right], names: pick.names, scores: pick.scores, shortlist: pick.shortlist };
+}
+
+/* ------------------------------------------------------------- padding */
+
+/** "Well inside" the studio's 60 MB upload ceiling: a padded file past this fails its row. */
+export const PADDED_MAX_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Write a copy of the cut-out with transparent pixels added on the top and
+ * sides -- never the bottom -- and nothing else changed: same channels, same
+ * bit depth, same colour profile. The original is only read. Throws if the
+ * copy came out in any other form, rather than upload something different.
+ */
+export async function writePadded(src, dst, pad) {
+  const sharp = require('sharp');
+  if (pad.bottom) throw new Error('padding the bottom is not allowed: the subject must still bleed off the page');
+  const before = await sharp(src).metadata();
+  if (!before.hasAlpha) throw new Error(`${path.basename(src)} has no alpha channel to pad with`);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  await sharp(src)
+    .extend({ top: pad.top, left: pad.left, right: pad.right, bottom: 0, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+    .keepIccProfile()
+    .png({ compressionLevel: 9 })
+    .toFile(dst);
+  const after = await sharp(dst).metadata();
+  const same = (k) => before[k] === after[k];
+  const iccSame = (!before.icc && !after.icc) || (before.icc && after.icc && Buffer.compare(before.icc, after.icc) === 0);
+  const problems = ['channels', 'depth', 'hasAlpha', 'space'].filter((k) => !same(k)).concat(iccSame ? [] : ['icc']);
+  if (after.width !== before.width + pad.left + pad.right || after.height !== before.height + pad.top) problems.push('size');
+  if (problems.length) {
+    try { fs.rmSync(dst); } catch { /* gone */ }
+    throw new Error(`the padded copy changed ${problems.join(', ')} — not used`);
+  }
+  const bytes = fs.statSync(dst).size;
+  if (bytes > PADDED_MAX_BYTES) {
+    throw new Error(`the padded copy is ${Math.round(bytes / 1048576)} MB, past the ${PADDED_MAX_BYTES / 1048576} MB allowed under the 60 MB upload ceiling`);
+  }
+  return { file: dst, bytes, width: after.width, height: after.height, depth: after.depth, channels: after.channels, icc: !!after.icc };
 }
 
 /**
@@ -289,7 +328,7 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
     if (a.burst.mode === 'sample') colours = H.sampleColours();
     else if (a.burst.mode === 'hex') colours = H.setBg(a.burst.value);
     const art = H.exportDesign().recipe.background;
-    return { placed, fit, colours, art };
+    return { placed, fit, colours, art, titlePoly: H.fieldOutline('title') };
   }, {
     panel: ART_PANEL, fileUrl, name, type: MIME_BY_EXT[path.extname(name).toLowerCase()] || 'image/png',
     fields, burst, overrides: overrides || {}, face: face || null, withFace: face !== undefined,
@@ -450,7 +489,7 @@ export async function main(argv, {
       try {
         const art = resolveArt(row, artRoot);
         const fields = textFieldsFor(row);
-        const burst = await resolveBurst(parseBurst(row['Burst colour']), art.cutoutPath);
+        const burst = await resolveBurst(parseBurst(row['Burst colour']), art.cutoutPath, slug);
         const title = parseTitleColour(row['Title colour']);
         const overrides = parseOverrides(row);
         const detected = Object.keys(overrides).length ? null : findFace(art.cutoutPath);
@@ -464,10 +503,53 @@ export async function main(argv, {
 
         const t1 = Date.now();
         session = await openStudio(browser, server.origin, { secret });
-        const built = await buildDesign(session.page, {
+        let dropPath = art.cutoutPath;
+        let built = await buildDesign(session.page, {
           fileUrl: server.offer(art.cutoutPath), name: path.basename(art.cutoutPath), fields, burst, overrides,
           title, ...(detected ? { face: detected.face } : {}),
         });
+
+        /* The face fit could not reach the target: pad the top and sides with
+           transparency and fit again, before settling for the old rule.
+           Never with overrides (detected is null then), never the bottom,
+           never the original file. If padding cannot help, the first
+           decision stands -- fallback or NEEDS PLACEMENT. */
+        rec.padding = null;
+        if (detected && detected.face && ['needs-placement', 'fallback'].includes(built.fit.status)) {
+          const plan = padForFace({
+            natW: built.placed.natW, natH: built.placed.natH, panel: built.fit.panel, face: detected.face,
+            bounds: built.fit.bounds, titlePoly: built.titlePoly, pageBottom: built.recipe.canvas.height,
+          });
+          rec.padPlan = { ok: plan.ok, pad: plan.pad, reason: plan.reason || null };
+          if (!plan.ok) {
+            if (built.fit.status === 'needs-placement') built.fit.reason = `${built.fit.reason}; padding cannot help: ${plan.reason}`;
+          } else {
+            const padded = await writePadded(art.cutoutPath, path.join(outDir, 'padded', `${slug}-padded.png`), plan.pad);
+            await session.context.close();
+            session = await openStudio(browser, server.origin, { secret });
+            const again = await buildDesign(session.page, {
+              fileUrl: server.offer(padded.file), name: path.basename(padded.file), fields, burst, overrides, title,
+              face: { ...detected.face, x: detected.face.x + plan.pad.left, y: detected.face.y + plan.pad.top },
+            });
+            const img = again.fit.image, kk = img.w / again.placed.natW;
+            const bottom = again.fit.bounds ? img.y + (again.fit.bounds.y1 + 1) * kk : -Infinity;
+            const faceTop = again.fit.face ? again.fit.face.top : -Infinity;
+            const why = again.fit.status !== 'face' ? `the face fit still failed (${again.fit.reason})`
+              : bottom < built.recipe.canvas.height ? `the bottom no longer bleeds (ends at y ${Math.round(bottom)})`
+                : faceTop < COVER_FACE_FIT.faceTopMin - 0.5 ? `the face sits at y ${Math.round(faceTop)}, above ${COVER_FACE_FIT.faceTopMin}`
+                  : null;
+            rec.padding = { ...plan.pad, file: padded.file, bytes: padded.bytes, size: [padded.width, padded.height],
+              depth: padded.depth, channels: padded.channels, icc: padded.icc, used: !why };
+            if (why) {
+              if (built.fit.status === 'needs-placement') {
+                built.fit.reason = `padded (top ${plan.pad.top}, left ${plan.pad.left}, right ${plan.pad.right}) but ${why}`;
+              }
+            } else {
+              built = again;
+              dropPath = padded.file;
+            }
+          }
+        }
         timings.build = Date.now() - t1;
         rec.placement = built.fit.status;
         rec.placementReason = built.fit.reason;
@@ -498,14 +580,14 @@ export async function main(argv, {
         /* What would be (or was) uploaded, resolved to the local file. In
            preview the stub caught the bytes the page actually sent: if the
            page re-encoded them, those are the bytes that are rendered. */
-        const local = fs.readFileSync(art.cutoutPath);
+        const local = fs.readFileSync(dropPath);
         const imageBytes = {}, uploads = {};
         for (const [panel, key] of Object.entries(uploadKeys(built.recipe))) {
           const sent = server.stored.get(key);
           const buffer = sent && !sent.equals(local) ? sent : local;
           const ext = path.extname(key).toLowerCase();
-          imageBytes[panel] = { buffer, mime: MIME[ext] || MIME_BY_EXT[path.extname(art.cutoutPath).toLowerCase()] };
-          uploads[panel] = { name: path.basename(art.cutoutPath), bytes: buffer.length, reencoded: buffer !== local };
+          imageBytes[panel] = { buffer, mime: MIME[ext] || MIME_BY_EXT[path.extname(dropPath).toLowerCase()] };
+          uploads[panel] = { name: path.basename(dropPath), bytes: buffer.length, reencoded: buffer !== local };
         }
         rec.uploads = uploads;
 
@@ -563,7 +645,9 @@ export async function main(argv, {
         results.push({
           ...rec, result: needsPlacement ? 'needs placement' : 'ok', ms: Date.now() - t0,
           detail: (needsPlacement ? `NEEDS PLACEMENT: ${rec.placementReason}. ` : '')
-            + `${rec.placement}${rec.placement === 'fallback' ? ` (${rec.placementReason})` : ''}, zoom ${rec.fit.zoom}`
+            + `${rec.placement}${rec.placement === 'fallback' ? ` (${rec.placementReason})` : ''}`
+            + (rec.padding && rec.padding.used ? ` on a padded copy (top ${rec.padding.top}, left ${rec.padding.left}, right ${rec.padding.right})` : '')
+            + `, zoom ${rec.fit.zoom}`
             + (rec.burst.pair ? `, burst ${rec.burst.names ? rec.burst.names.join('/') : rec.burst.pair.join('/')}` : `, burst ${rec.burst.mode}`)
             + (rec.titleColour ? `, title ${rec.titleColour.name || rec.titleColour.hex}` : '')
             + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`

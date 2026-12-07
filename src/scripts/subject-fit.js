@@ -148,8 +148,10 @@ export function fitFace({ natW, natH, panel, face, bounds, titlePoly, pageBottom
     let pl = placeAt({ natW, natH, panel, zoom: z, sx: fcx, sy: fcy, tx: target.faceCx, ty: target.faceCy });
     let f = faceUnder(pl, face, titlePoly, target.margin);
     if (!f.clear && Number.isFinite(f.titleTop)) {
+      /* From where the face actually landed, which is not the target when the
+         pan clamp has already moved it. */
       const lift = f.chin - (f.titleTop - target.margin);
-      pl = placeAt({ natW, natH, panel, zoom: z, sx: fcx, sy: fcy, tx: target.faceCx, ty: target.faceCy - lift });
+      pl = placeAt({ natW, natH, panel, zoom: z, sx: fcx, sy: fcy, tx: target.faceCx, ty: (f.top + f.chin) / 2 - lift });
       f = faceUnder(pl, face, titlePoly, target.margin);
     }
     if (f.clear && f.top >= target.faceTopMin - 0.5) { found = { pl, f }; break; }
@@ -167,6 +169,49 @@ export function fitFace({ natW, natH, panel, face, bounds, titlePoly, pageBottom
     return { ...out, ok: false, reason: `the cut-out ends at y ${Math.round(bottom)}, above the page bottom (${pageBottom})` };
   }
   return { ...out, ok: true };
+}
+
+/**
+ * Transparent padding, top and sides only, that lets fitFace reach the target.
+ *
+ * At the target face height the scale is fixed (k = faceH / face.h). The chin
+ * goes as high as the title allows; the face may not then sit above
+ * faceTopMin, and the cut-out's bottom -- never padded -- must still bleed
+ * past the page. Those three decide whether ANY padding can work, and they
+ * depend only on how much of the subject there is below the chin. If they
+ * hold, the padding is just what makes the image cover the art window around
+ * that placement: enough above for the image top to reach the window's top,
+ * and enough each side for the face to be centred on target. Each side is
+ * the least that does it, so nothing is padded that need not be.
+ *
+ * @returns {{ok, reason?, pad: {top, right, bottom: 0, left}, k, chin, bottom}}
+ */
+export function padForFace({ natW, natH, panel: p, face, bounds, titlePoly, pageBottom,
+  target = COVER_FACE_FIT }) {
+  const k = target.faceH / face.h;
+  const fcx = face.x + face.w / 2, chinY = face.y + face.h;
+  const x0 = target.faceCx - (face.w * k) / 2, x1 = target.faceCx + (face.w * k) / 2;
+  const titleTop = titlePoly ? topOver(titlePoly, x0, x1) : Infinity;
+  const chin = Math.min(titleTop - target.margin, target.faceCy + target.faceH / 2);
+  const none = { top: 0, right: 0, bottom: 0, left: 0 };
+  if (chin - target.faceH < target.faceTopMin - 0.5) {
+    return { ok: false, pad: none, k, reason: `the title leaves ${Math.round(chin - target.faceTopMin)} units for a ${target.faceH} face` };
+  }
+  const bottom = chin + (bounds.y1 + 1 - chinY) * k;
+  if (bottom < pageBottom) {
+    return { ok: false, pad: none, k, chin, bottom,
+      reason: `not enough of the subject below the chin — with the chin clear of the title it would end at y ${Math.round(bottom)}, above the page bottom (${pageBottom}); padding the top and sides cannot add any` };
+  }
+  const up = (v) => Math.max(0, Math.ceil(v - 1e-9));
+  /* +1 px each way: placeAt floors its pan clamp, and a placement that needs
+     every last fraction of it would round itself off the target. */
+  const pad = {
+    top: up((chin - p.y) / k - chinY + 1),
+    right: up((p.x + p.width - target.faceCx) / k - (natW - fcx) + 1),
+    bottom: 0,
+    left: up((target.faceCx - p.x) / k - fcx + 1),
+  };
+  return { ok: true, pad, k, chin, bottom };
 }
 
 /**

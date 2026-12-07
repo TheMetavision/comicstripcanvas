@@ -165,10 +165,12 @@ export function parseTitleColour(cell) {
 
 /**
  * The colours "auto" may choose from, for the burst and for the title. The
- * first three are CSC's own; the other four were chosen to fill the wheel
- * around them at full comic-print brightness: a pure red, an orange between
- * red and yellow, a purple between cyan and pink, and a green between yellow
- * and cyan.
+ * first three are CSC's own; the other three fill the wheel around them at
+ * full comic-print brightness: a pure red, an orange between red and yellow,
+ * and a purple between cyan and pink.
+ *
+ * Green (#00b140) was in the first cut and is out: warm skin pushed nearly
+ * every cover to green and cyan. It is still there to be asked for by hex.
  */
 export const COMIC_PALETTE = Object.freeze([
   { name: 'pink', hex: '#ec008c' },
@@ -177,7 +179,6 @@ export const COMIC_PALETTE = Object.freeze([
   { name: 'red', hex: '#ff0000' },
   { name: 'orange', hex: '#ff8000' },
   { name: 'purple', hex: '#8a2be2' },
-  { name: 'green', hex: '#00b140' },
 ]);
 
 const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
@@ -232,28 +233,57 @@ export function standOff(hue, bins) {
 /** The two burst halves must read as two colours. */
 export const PAIR_MIN_GAP = 40;
 
+/** FNV-1a, 32 bit: a stable number for a slug, the same on every machine and run. */
+export function slugHash(s) {
+  let h = 0x811c9dc5;
+  for (const ch of String(s)) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+export const PAIR_SHORTLIST = 3;
+export const PAIR_WITHIN = 0.85;
+
 /**
- * The burst pair: the two palette colours that stand furthest from the
- * subject, judged by the weaker of the two (so neither half sits on the
- * subject), then by their total, then by palette order -- every tie broken
- * the same way, so the same cut-out always gets the same pair. The better
- * of the two goes on the left.
+ * Every allowed pair, best first: judged by the weaker of the two (so neither
+ * half sits on the subject), then by their total, then by palette order.
  */
-export function chooseBurst(bins, palette = COMIC_PALETTE) {
-  const scored = palette.map((p, i) => ({ ...p, i, hue: hueChroma(...rgbOf(p.hex)).h, score: standOff(hueChroma(...rgbOf(p.hex)).h, bins) }));
+export function rankPairs(bins, palette = COMIC_PALETTE) {
+  const scored = palette.map((p, i) => {
+    const hue = hueChroma(...rgbOf(p.hex)).h;
+    return { ...p, i, hue, score: standOff(hue, bins) };
+  });
   const r3 = (x) => Math.round(x * 1000) / 1000;
-  let best = null;
+  const pairs = [];
   for (let a = 0; a < scored.length; a++) {
     for (let b = a + 1; b < scored.length; b++) {
       const A = scored[a], B = scored[b];
       if (hueDistance(A.hue, B.hue) < PAIR_MIN_GAP) continue;
-      const key = [r3(Math.min(A.score, B.score)), r3(A.score + B.score)];
-      if (!best || key[0] > best.key[0] || (key[0] === best.key[0] && key[1] > best.key[1])) best = { key, A, B };
+      pairs.push({ A, B, weak: r3(Math.min(A.score, B.score)), sum: r3(A.score + B.score), order: a * 100 + b });
     }
   }
-  const [left, right] = best.A.score >= best.B.score ? [best.A, best.B] : [best.B, best.A];
+  pairs.sort((p, q) => q.weak - p.weak || q.sum - p.sum || p.order - q.order);
+  return { pairs, scored };
+}
+
+/**
+ * The burst pair. The pairs are ranked as above; the shortlist is the top
+ * three, less any whose weaker score is under 85% of the best's; the slug's
+ * hash picks from it. So a given cover always gets the same colours, and
+ * covers whose subjects look alike still come out different. The better
+ * half goes on the left.
+ */
+export function chooseBurst(bins, { slug = '', palette = COMIC_PALETTE } = {}) {
+  const { pairs, scored } = rankPairs(bins, palette);
+  const best = pairs[0].weak;
+  const shortlist = pairs.slice(0, PAIR_SHORTLIST).filter((p) => p.weak >= best * PAIR_WITHIN);
+  const pick = shortlist[slugHash(slug) % shortlist.length];
+  const [left, right] = pick.A.score >= pick.B.score ? [pick.A, pick.B] : [pick.B, pick.A];
   return {
     left: left.hex, right: right.hex, names: [left.name, right.name],
+    shortlist: shortlist.map((p) => `${p.A.name}/${p.B.name}`),
     scores: Object.fromEntries(scored.map((s) => [s.name, Math.round(s.score * 10) / 10])),
   };
 }

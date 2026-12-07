@@ -18,6 +18,7 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -31,10 +32,11 @@ import {
 } from './compose.mjs';
 import {
   COVER_SUBJECT_FIT, COVER_FACE_FIT, alphaBounds, scaleBounds, fitCutout, polygonTopAt, topOver, fitFace,
-  placeCover,
+  placeCover, padForFace,
 } from '../../src/scripts/subject-fit.js';
 import {
   COMIC_PALETTE, parseTitleColour, subjectHues, chooseBurst, chooseTitle, standOff, contrastRatio,
+  rankPairs, slugHash,
 } from './compose-lib.mjs';
 import { coverPaletteList } from '../../src/scripts/cover-border.js';
 
@@ -301,28 +303,80 @@ say('\n7b. fit by face');
   const tight = placeCover({ natW: 3600, natH: 5400, panel, bounds: { x0: 0, y0: 0, x1: 3599, y1: 5399, headCx: 1800 },
     face: { x: 500, y: 1000, w: 2600, h: 3400 }, titlePoly: band(3000), pageBottom: 5800 });
   ok(tight.status === 'needs-placement' && /every zoom/.test(tight.reason), 'a cut-out too tight to the face: NEEDS PLACEMENT', tight.reason);
+
+  say('\n7d. padding');
+  /* A face too big at zoom 1, at the very top of the image, with a long body
+     under it: padding can fix this one. */
+  const big = { natW: 900, natH: 2000, panel, face: { x: 300, y: 0, w: 300, h: 700 },
+    bounds: { x0: 100, y0: 0, x1: 800, y1: 1999, headCx: 450 }, titlePoly: band(3000), pageBottom: 5800 };
+  ok(!fitFace(big).ok, 'unpadded, the face fit cannot reach the target', fitFace(big).reason);
+  const plan = padForFace(big);
+  ok(plan.ok && plan.pad.bottom === 0 && plan.pad.top > 0 && plan.pad.left > 0 && plan.pad.right > 0,
+    'padding is planned on the top and sides, never the bottom', JSON.stringify(plan.pad));
+  const padded = (pad) => fitFace({ ...big, natW: 900 + pad.left + pad.right, natH: 2000 + pad.top,
+    face: { ...big.face, x: 300 + pad.left, y: pad.top },
+    bounds: { ...big.bounds, x1: 800 + pad.left, y1: 1999 + pad.top } });
+  const after = padded(plan.pad);
+  ok(after.ok && Math.abs(after.face.height - COVER_FACE_FIT.faceH) < 3 && Math.abs(after.face.cx - COVER_FACE_FIT.faceCx) < 2,
+    'padded, the face fit reaches the target height and centre', `h ${after.face.height.toFixed(0)} cx ${after.face.cx.toFixed(0)}`);
+  ok(Math.abs(after.face.chin - (after.face.titleTop - COVER_FACE_FIT.margin)) <= 1, 'with the chin the margin above the title', `chin ${after.face.chin.toFixed(0)}`);
+  ok(after.bottom >= 5800 && after.face.top >= COVER_FACE_FIT.faceTopMin - 0.5, 'the bottom still bleeds and the face is no higher than 514',
+    `bottom ${after.bottom.toFixed(0)}, face top ${after.face.top.toFixed(0)}`);
+  const tooLittle = (side) => {
+    const r = padded({ ...plan.pad, [side]: plan.pad[side] - 3 });
+    return !r.ok || Math.abs(r.face.cx - COVER_FACE_FIT.faceCx) > 1 || Math.abs(r.face.height - COVER_FACE_FIT.faceH) > 2
+      || Math.abs(r.face.chin - (r.face.titleTop - COVER_FACE_FIT.margin)) > 1;
+  };
+  ok(['top', 'left', 'right'].every(tooLittle), 'and it is the least that works: 3 px less on any side and the target is missed',
+    ['top', 'left', 'right'].map((s) => `${s}:${tooLittle(s)}`).join(' '));
+
+  const delBoy = padForFace({ natW: 3392, natH: 5056, panel, face: { x: 682, y: 656, w: 2151, h: 2794 },
+    bounds: { x0: 0, y0: 0, x1: 3391, y1: 5055, headCx: 1700 }, titlePoly: band(2985), pageBottom: 5800 });
+  ok(!delBoy.ok && /not enough of the subject below the chin/.test(delBoy.reason) && delBoy.pad.bottom === 0,
+    'Del Boy’s real box: no top-or-side padding can work, and it says why', delBoy.reason);
 }
 
 /* ───────────────────────────────────────────── 7c. palette */
 say('\n7c. burst and title colours');
 {
   ok(COMIC_PALETTE.slice(0, 3).map((p) => p.hex).join() === '#ec008c,#fff200,#00aeef', 'the palette leads with CSC pink, yellow and cyan');
-  ok(COMIC_PALETTE.length === 7, 'plus a red, an orange, a purple and a green', COMIC_PALETTE.slice(3).map((p) => `${p.name} ${p.hex}`).join(', '));
+  ok(COMIC_PALETTE.length === 6, 'plus a red, an orange and a purple', COMIC_PALETTE.slice(3).map((p) => `${p.name} ${p.hex}`).join(', '));
+  ok(!COMIC_PALETTE.some((p) => p.name === 'green' || p.hex === '#00b140'), 'green is not in the auto palette');
+  ok(JSON.stringify(parseBurst('#00b140').value) === '["#00b140","#00b140"]', 'but it is still there as an explicit hex');
   /* A warm subject: skin and an orange shirt, on mostly black. */
   const px = (cols) => { const d = new Uint8Array(cols.length * 4); cols.forEach(([r, g, b, a = 255], i) => d.set([r, g, b, a], i * 4)); return d; };
   const warm = px([...Array(60).fill([230, 160, 120]), ...Array(30).fill([240, 120, 20]), ...Array(200).fill([10, 10, 10]),
     ...Array(100).fill([0, 200, 255, 0])]);
   const bins = subjectHues(warm, 390, 1);
   ok(bins.reduce((a, b) => a + b, 0) > 0 && bins.slice(18).every((v) => v === 0), 'see-through pixels and black do not count; the warm ones do');
-  const pick = chooseBurst(bins);
+  const { pairs } = rankPairs(bins);
+  ok(pairs.every((p) => Math.abs(((p.A.hue - p.B.hue + 540) % 360) - 180) >= 40), 'every candidate pair keeps the 40° gap', `${pairs.length} pairs`);
+  const pick = chooseBurst(bins, { slug: 'del-boy' });
   ok(!pick.names.some((n) => ['orange', 'red', 'yellow'].includes(n)), 'a warm subject gets a burst away from its hues', pick.names.join(' + '));
   ok(pick.scores[pick.names[0]] >= pick.scores[pick.names[1]], 'the stronger of the two goes on the left');
-  ok(JSON.stringify(chooseBurst(bins)) === JSON.stringify(pick) && JSON.stringify(chooseBurst(Float64Array.from(bins))) === JSON.stringify(pick),
-    'the same subject always gets the same pair');
-  const cool = chooseBurst(subjectHues(px(Array(50).fill([20, 90, 230])), 50, 1));
+  ok(pick.shortlist.length <= 3 && pick.shortlist[0] === `${pairs[0].A.name}/${pairs[0].B.name}`, 'the choice is from the top three pairs',
+    pick.shortlist.join(', '));
+  ok(pairs.slice(0, 3).filter((p) => p.weak >= pairs[0].weak * 0.85).length === pick.shortlist.length,
+    'less any under 85% of the best');
+  ok(JSON.stringify(chooseBurst(bins, { slug: 'del-boy' })) === JSON.stringify(pick)
+    && JSON.stringify(chooseBurst(Float64Array.from(bins), { slug: 'del-boy' })) === JSON.stringify(pick),
+    'the same cover always gets the same pair');
+  ok(slugHash('a') === 0xe40c292c && slugHash('del-boy') === slugHash('del-boy'), 'the slug hash is FNV-1a, stable across runs and machines',
+    slugHash('del-boy').toString(16));
+  const SLUGS = ['anthony-joshua', 'audrey-hepburn', 'bob-marley-cover', 'che-guevara-cover', 'del-boy', 'ed-sheeran',
+    'elvis-presley', 'indiana-jones-cover', 'james-dean', 'jim-morrison', 'paul-weller', 'scarface-cover'];
+  const across = new Set(SLUGS.map((s) => chooseBurst(bins, { slug: s }).names.join('/')));
+  ok(across.size === pick.shortlist.length, 'across covers the hash uses every pair on the shortlist', [...across].join(', '));
+  /* One colour far ahead of the rest: only one pair is within 85%. */
+  const red = new Float64Array(36); red[0] = 10; red[35] = 10;
+  const narrow = rankPairs(red).pairs;
+  const lone = chooseBurst(red, { slug: 'x' });
+  ok(lone.shortlist.length === narrow.slice(0, 3).filter((p) => p.weak >= narrow[0].weak * 0.85).length, 'the shortlist shrinks when the others fall short',
+    lone.shortlist.join(', '));
+  const cool = chooseBurst(subjectHues(px(Array(50).fill([20, 90, 230])), 50, 1), { slug: 'x' });
   ok(!cool.names.includes('cyan') && !cool.names.includes('purple'), 'a blue subject gets a warm burst', cool.names.join(' + '));
-  const grey = chooseBurst(new Float64Array(36));
-  ok(grey.names.join() === 'pink,yellow', 'a subject with no colour: palette order decides (pink + yellow)', grey.names.join(' + '));
+  const grey = new Set(SLUGS.map((s) => chooseBurst(new Float64Array(36), { slug: s }).names.join('/')));
+  ok(grey.size > 1, 'a subject with no colour: every pair ties and the slug decides', [...grey].join(', '));
   ok(standOff(0, new Float64Array(36)) === 90, 'nothing to stand off from scores the cap');
 
   const t = chooseTitle([pick.left, pick.right]);
@@ -565,6 +619,46 @@ if (buildOk) {
           live.rows.map((r) => `${r.slug}:${r.result}`).join(' '));
         ok(spy.length === 0 && outside.length === 0 && live.apiCalls.length === 0, '--save: and nothing was sent or read',
           `${spy.length + outside.length + live.apiCalls.length}`);
+
+        /* Padding, end to end, through main(): a tall cut-out whose (stubbed)
+           face is too big at zoom 1, once as the sheet leaves it and once
+           with Zoom / OffsetX / OffsetY filled in. */
+        const tallDir = path.join(artRoot, 'Tall One');
+        fs.mkdirSync(tallDir, { recursive: true });
+        const tall = path.join(tallDir, 'tall-cutout.png');
+        await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="2000">
+          <ellipse cx="450" cy="330" rx="150" ry="320" fill="#e8b48a"/>
+          <path d="M120 2000 L200 700 Q450 560 700 700 L780 2000 Z" fill="#c53030"/></svg>`)).png().toFile(tall);
+        const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+        const before = sha(tall);
+        const tallCsv = path.join(TMP, 'sheet-tall.csv');
+        fs.writeFileSync(tallCsv, [`${head},Title colour,Zoom,OffsetX,OffsetY`,
+          'Tall One,Art ready,FALSE,Cap,,,,tall-cutout.png,KA-POW!,EXCLUSIVE,1,PAGE SPECIAL,LAUNCH,4.99,auto,tall-one,P1,auto,,,',
+          'Tall One,Art ready,FALSE,Cap,,,,tall-cutout.png,KA-POW!,EXCLUSIVE,1,PAGE SPECIAL,LAUNCH,4.99,auto,tall-two,P2,auto,1.3,0,0',
+        ].join('\n'));
+        const outT = path.join(TMP, 'out-tall', 'run1');
+        const tallRun = await main(['--csv', tallCsv, '--art-root', artRoot, '--out', outT],
+          { log: quiet, fetchImpl, findFace: () => ({ face: { x: 300, y: 0, w: 300, h: 700, score: 0.9 }, faces: [{}] }) });
+        const t1 = tallRun.rows.find((r) => r.slug === 'tall-one'), t2 = tallRun.rows.find((r) => r.slug === 'tall-two');
+        ok(t1.result === 'ok' && t1.placement === 'face' && t1.padding && t1.padding.used,
+          'main(): a too-tight face is padded and then fitted', `${t1.result} ${t1.placement} ${JSON.stringify(t1.padding && { top: t1.padding.top, left: t1.padding.left, right: t1.padding.right, bottom: t1.padding.bottom })}`);
+        const padFile = path.join(outT, 'padded', 'tall-one-padded.png');
+        ok(fs.existsSync(padFile) && t1.uploads.art.name === 'tall-one-padded.png', 'the padded copy is written to <out>\\padded and is what was dropped');
+        ok(sha(tall) === before, 'the original file is unchanged');
+        const [mo, mp] = [await sharp(tall).metadata(), await sharp(padFile).metadata()];
+        ok(mp.width === mo.width + t1.padding.left + t1.padding.right && mp.height === mo.height + t1.padding.top && t1.padding.bottom === 0,
+          'only the canvas grew: top and sides', `${mo.width}x${mo.height} → ${mp.width}x${mp.height}`);
+        ok(mp.channels === mo.channels && mp.depth === mo.depth && mp.hasAlpha && !!mp.icc === !!mo.icc, 'channels, bit depth, alpha and profile kept',
+          `${mp.channels} ch, ${mp.depth}`);
+        const rowOf = async (f, left, width) => (await sharp(f).extract({ left, top: (await sharp(f).metadata()).height - 1, width, height: 1 }).raw().toBuffer());
+        ok(Buffer.compare(await rowOf(tall, 0, 900), await rowOf(padFile, t1.padding.left, 900)) === 0, 'the bottom row is the original’s, pixel for pixel');
+        const tp = await sharp(padFile).extract({ left: 0, top: 0, width: mp.width, height: t1.padding.top }).raw().toBuffer();
+        ok(tp.every((v, i) => i % 4 !== 3 || v === 0), 'and every added pixel is fully transparent');
+        ok(t1.fit.achieved.bottom >= 5800 && t1.faceOnCover.top >= COVER_FACE_FIT.faceTopMin - 0.5,
+          'after padding the bottom bleeds and the face is no higher than 514', `bottom ${Math.round(t1.fit.achieved.bottom)}, face top ${Math.round(t1.faceOnCover.top)}`);
+        ok(t2.padding === null && t2.placement === 'override' && !fs.existsSync(path.join(outT, 'padded', 'tall-two-padded.png')),
+          'Zoom / OffsetX / OffsetY filled: no padding', `${t2.placement}`);
+        ok(t1.burst.mode === 'auto' && !t1.burst.pair.includes('#00b140'), 'auto burst never picks green', t1.burst.names.join('/'));
       } finally {
         globalThis.fetch = realFetch;
       }
