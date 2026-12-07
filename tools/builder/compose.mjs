@@ -48,7 +48,8 @@ import {
 import {
   DEFAULT_ART_ROOT, DEFAULT_SITE, ART_PANEL, readSheet, resolveArt, textFieldsFor, parseBurst,
   parseOverrides, planRows, readRunLogs, previouslyReplaced, postSave, postRerender, renderMarks,
-  waitForRender, dryRunReport, validProductId, uploadKeys,
+  waitForRender, dryRunReport, validProductId, uploadKeys, parseTitleColour, chooseBurst, subjectHues,
+  chooseTitle,
 } from './compose-lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -231,12 +232,46 @@ export async function openStudio(browser, origin, { secret = PREVIEW_SECRET, pat
   return { page, context, problems };
 }
 
+/* ------------------------------------------------------------- faces */
+
+const FACE_PY = path.join(REPO, 'tools/builder/face.py');
+
+/**
+ * The largest face on a cut-out, in its own pixels, or null. Python + OpenCV
+ * YuNet (tools/builder/face.py). A detector that cannot run is an error, not
+ * "no face": the two lead to different placements.
+ */
+export function detectFace(file, { spawn = require('node:child_process').spawnSync } = {}) {
+  const r = spawn('python', [FACE_PY, file], { encoding: 'utf8', maxBuffer: 1e7 });
+  if (r.error || r.status !== 0) {
+    throw new Error(`face detection could not run (${r.error ? r.error.message : `exit ${r.status}: ${(r.stderr || '').trim().slice(-200)}`}) — needs python with opencv`);
+  }
+  const line = String(r.stdout).trim().split('\n').pop();
+  const out = JSON.parse(line);
+  if (out.error) throw new Error(`face detection: ${out.error}`);
+  return { face: out.faces[0] || null, faces: out.faces };
+}
+
+/* ------------------------------------------------------------- colours */
+
+/** The burst for a row, decided here where it is the sheet's choice and not the builder's. */
+export async function resolveBurst(burst, cutoutPath) {
+  if (burst.mode !== 'auto') return { ...burst };
+  const sharp = require('sharp');
+  const { data, info } = await sharp(cutoutPath).resize(256, 256, { fit: 'inside' })
+    .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const pick = chooseBurst(subjectHues(data, info.width, info.height));
+  return { mode: 'hex', auto: true, value: [pick.left, pick.right], names: pick.names, scores: pick.scores };
+}
+
 /**
  * Build one design through the hook and hand back what the page exports.
- * Every step is a member of window.__cscStudio; nothing is computed here.
+ * Every step is a member of window.__cscStudio; nothing is computed here
+ * except the title colour, which is the sheet's choice and needs the burst
+ * the page actually ended up with.
  */
-export async function buildDesign(page, { fileUrl, name, fields, burst, overrides }) {
-  return page.evaluate(async (a) => {
+export async function buildDesign(page, { fileUrl, name, fields, burst, overrides, face, title }) {
+  const first = await page.evaluate(async (a) => {
     const H = window.__cscStudio;
     H.template('cover');
     const blob = await (await fetch(a.fileUrl)).blob();
@@ -245,17 +280,33 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
     if (placed.variant !== 'cutout') {
       throw new Error(`${a.name} was not taken as a cut-out (the studio needs over 1% transparent pixels)`);
     }
-    const fit = H.fitSubject(a.panel, a.overrides);
+    /* Words first: the face fit reads the title's outline off the scene,
+       and the outline is only right once its own font has loaded. */
     H.setText(a.fields);
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const fit = H.fitSubject(a.panel, a.withFace ? { ...a.overrides, face: a.face } : a.overrides);
     let colours = null;
-    if (a.burst.mode === 'auto') colours = H.sampleColours();
+    if (a.burst.mode === 'sample') colours = H.sampleColours();
     else if (a.burst.mode === 'hex') colours = H.setBg(a.burst.value);
-    const { svg, recipe } = H.exportDesign();
-    return { placed, fit, colours, svg, recipe };
+    const art = H.exportDesign().recipe.background;
+    return { placed, fit, colours, art };
   }, {
     panel: ART_PANEL, fileUrl, name, type: MIME_BY_EXT[path.extname(name).toLowerCase()] || 'image/png',
-    fields, burst, overrides: overrides || {},
+    fields, burst, overrides: overrides || {}, face: face || null, withFace: face !== undefined,
   });
+
+  let titleChoice = null;
+  if (title && title.mode !== 'default') {
+    const pair = (first.art && first.art.artColours || []).slice(1, 3).map((h) => String(h).toLowerCase());
+    titleChoice = title.mode === 'hex' ? { hex: title.value } : chooseTitle(pair);
+  }
+  const last = await page.evaluate((t) => {
+    const H = window.__cscStudio;
+    const set = t ? H.textColours('title', { colours: [t], keyLine: '#000000' }) : null;
+    const { svg, recipe } = H.exportDesign();
+    return { set, svg, recipe };
+  }, titleChoice ? titleChoice.hex : null);
+  return { ...first, title: titleChoice, svg: last.svg, recipe: last.recipe };
 }
 
 /* ------------------------------------------------------------- rendering */
@@ -295,7 +346,13 @@ export async function contactSheet(items, outFile) {
   const W = GAP + COLS * (TW + GAP), H = GAP + rows * (TH + LABEL + GAP);
   const cells = thumbs.map((t, i) => {
     const x = GAP + (i % COLS) * (TW + GAP), y = GAP + Math.floor(i / COLS) * (TH + LABEL + GAP);
+    /* A row a person has to place gets a red tag across the top of its tile. */
+    const tag = t.flag
+      ? `<rect x="${x}" y="${y + 8}" width="${TW}" height="46" fill="#e00000"/>`
+        + `<text x="${x + TW / 2}" y="${y + 41}" font-family="Chewy" font-size="28" text-anchor="middle" fill="#ffffff">${xml(t.flag)}</text>`
+      : '';
     return `<image x="${x}" y="${y}" width="${TW}" height="${t.height}" href="data:image/png;base64,${t.buf.toString('base64')}"/>`
+      + tag
       + `<text x="${x + TW / 2}" y="${y + TH + 42}" font-family="Chewy" font-size="30" text-anchor="middle" fill="#111">${xml(t.label)}</text>`;
   }).join('');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`
@@ -325,7 +382,9 @@ function sanityReader() {
  * The whole run. Exported so the tests can drive it with a stubbed fetch.
  * @returns {Promise<{exitCode, rows, runFile, outDir}>}
  */
-export async function main(argv, { log = console.log, fetchImpl = (...a) => fetch(...a), sanity = null } = {}) {
+export async function main(argv, {
+  log = console.log, fetchImpl = (...a) => fetch(...a), sanity = null, findFace = (file) => detectFace(file),
+} = {}) {
   const { opts, errors } = parseArgs(argv, {
     csv: 'string', 'art-root': 'string', out: 'string', only: 'string', save: 'boolean',
     'dry-run': 'boolean', force: 'boolean', site: 'string', help: 'boolean',
@@ -391,8 +450,10 @@ export async function main(argv, { log = console.log, fetchImpl = (...a) => fetc
       try {
         const art = resolveArt(row, artRoot);
         const fields = textFieldsFor(row);
-        const burst = parseBurst(row['Burst colour']);
+        const burst = await resolveBurst(parseBurst(row['Burst colour']), art.cutoutPath);
+        const title = parseTitleColour(row['Title colour']);
         const overrides = parseOverrides(row);
+        const detected = Object.keys(overrides).length ? null : findFace(art.cutoutPath);
         if (SAVE && !validProductId(row['Product ID'])) throw new Error(`Product ID "${row['Product ID']}" is missing or not well formed`);
         rec.files = art.files;
         rec.cutout = art.cutoutPath;
@@ -405,8 +466,19 @@ export async function main(argv, { log = console.log, fetchImpl = (...a) => fetc
         session = await openStudio(browser, server.origin, { secret });
         const built = await buildDesign(session.page, {
           fileUrl: server.offer(art.cutoutPath), name: path.basename(art.cutoutPath), fields, burst, overrides,
+          title, ...(detected ? { face: detected.face } : {}),
         });
         timings.build = Date.now() - t1;
+        rec.placement = built.fit.status;
+        rec.placementReason = built.fit.reason;
+        rec.faceBox = detected ? detected.face : null;
+        rec.facesFound = detected ? detected.faces.length : null;
+        rec.faceOnCover = built.fit.face;
+        rec.burst = burst.mode === 'hex'
+          ? { mode: burst.auto ? 'auto' : 'hex', pair: burst.value, names: burst.names || null, scores: burst.scores || null }
+          : { mode: burst.mode };
+        rec.titleColour = built.title;
+        const needsPlacement = rec.placement === 'needs-placement';
         /* Where the subject actually landed, read off the image as layout()
            left it -- which is the override's placement when there is one,
            not the automatic fit's. */
@@ -445,7 +517,7 @@ export async function main(argv, { log = console.log, fetchImpl = (...a) => fetc
         const png = await renderPreview({ svg: built.svg, recipe: built.recipe, origin: server.origin, imageBytes });
         timings.render = Date.now() - t2;
         fs.writeFileSync(path.join(outDir, `${slug}.png`), png);
-        sheet.push({ label: row.Cover || slug, png });
+        sheet.push({ label: row.Cover || slug, png, flag: needsPlacement ? 'CHECK PLACEMENT' : null });
 
         if (SAVE && DRY) {
           const report = dryRunReport({ row, svg: built.svg, recipe: built.recipe, uploads });
@@ -458,6 +530,11 @@ export async function main(argv, { log = console.log, fetchImpl = (...a) => fetc
           log(`    sceneSvg ${report.sceneSvgBytes} bytes, recipe ${report.recipeBytes} bytes`);
         }
 
+        /* Never saved: a cover a person has to place is not one to replace
+           live artwork with. Zoom / OffsetX / OffsetY in the sheet clear it. */
+        if (LIVE && needsPlacement) {
+          throw Object.assign(new Error(`NEEDS PLACEMENT — not saved: ${rec.placementReason}`), { needsPlacement: true });
+        }
         if (LIVE) {
           const t3 = Date.now();
           const saved = await postSave({
@@ -484,15 +561,19 @@ export async function main(argv, { log = console.log, fetchImpl = (...a) => fetc
         const fit = rec.fit && rec.fit.achieved;
         rec.timings = timings;
         results.push({
-          ...rec, result: 'ok', ms: Date.now() - t0,
-          detail: `build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`
-            + (fit ? `, zoom ${rec.fit.zoom} top ${Math.round(fit.top)} bottom ${Math.round(fit.bottom)}` : '')
+          ...rec, result: needsPlacement ? 'needs placement' : 'ok', ms: Date.now() - t0,
+          detail: (needsPlacement ? `NEEDS PLACEMENT: ${rec.placementReason}. ` : '')
+            + `${rec.placement}${rec.placement === 'fallback' ? ` (${rec.placementReason})` : ''}, zoom ${rec.fit.zoom}`
+            + (rec.burst.pair ? `, burst ${rec.burst.names ? rec.burst.names.join('/') : rec.burst.pair.join('/')}` : `, burst ${rec.burst.mode}`)
+            + (rec.titleColour ? `, title ${rec.titleColour.name || rec.titleColour.hex}` : '')
+            + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`
+            + (fit ? `, top ${Math.round(fit.top)} bottom ${Math.round(fit.bottom)}` : '')
             + (rec.fit && rec.fit.overridden.length ? ` (override ${rec.fit.overridden.join('/')})` : '')
             + (rec.fit && rec.fit.clamped && (rec.fit.clamped.x || rec.fit.clamped.y || rec.fit.clamped.zoom)
               ? ` (clamped ${['zoom', 'x', 'y'].filter((d) => rec.fit.clamped[d]).join('/')})` : ''),
         });
       } catch (e) {
-        results.push({ ...rec, timings, result: 'failed', ms: Date.now() - t0, detail: e.message });
+        results.push({ ...rec, timings, result: e.needsPlacement ? 'needs placement' : 'failed', ms: Date.now() - t0, detail: e.message });
       } finally {
         if (session) await session.context.close().catch(() => {});
       }
@@ -507,6 +588,7 @@ export async function main(argv, { log = console.log, fetchImpl = (...a) => fetc
   const sheetFile = await contactSheet(sheet, path.join(outDir, 'contact-sheet.jpg'));
   const summary = {
     succeeded: results.filter((r) => r.result === 'ok').length,
+    needsPlacement: results.filter((r) => r.result === 'needs placement').length,
     skipped: results.filter((r) => r.result === 'skipped').length,
     refused: 0,
     failed: results.filter((r) => r.result === 'failed').length,
@@ -519,6 +601,12 @@ export async function main(argv, { log = console.log, fetchImpl = (...a) => fetc
     contactSheet: sheetFile, summary, rows: results, apiCalls: server.calls,
   });
   printSummary({ label: `compose ${mode}`, rows: results, summary, runFile, outDir, log });
+  const flagged = results.filter((r) => r.result === 'needs placement');
+  if (flagged.length) {
+    log(`  NEEDS PLACEMENT (${flagged.length}): set Zoom / OffsetX / OffsetY in the sheet, or place them in the studio`);
+    for (const r of flagged) log(`    ${r.slug.padEnd(24)} ${r.placementReason || r.detail}`);
+    log('');
+  }
   if (sheetFile) log(`  contact sheet: ${sheetFile}\n`);
   return { exitCode: summary.failed ? 1 : 0, rows: results, runFile, outDir, apiCalls: server.calls };
 }

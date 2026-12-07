@@ -135,18 +135,152 @@ export function textFieldsFor(row) {
 }
 
 /**
- * "auto" -> take colours from the cut-out; "#rrggbb" -> both burst regions;
- * "#rrggbb/#rrggbb" -> left and right; empty -> leave the template's colours.
+ * "auto" -> a pair from COMIC_PALETTE chosen against the cut-out's hues;
+ * "sample" -> the builder's own "Take colours from photo"; "#rrggbb" -> both
+ * burst regions; "#rrggbb/#rrggbb" -> left and right; empty -> leave the
+ * template's colours.
  */
 export function parseBurst(cell) {
   const v = String(cell ?? '').trim();
   if (!v) return { mode: 'default' };
   if (/^auto$/i.test(v)) return { mode: 'auto' };
+  if (/^sample$/i.test(v)) return { mode: 'sample' };
   const parts = v.split('/').map((p) => p.trim());
   const norm = (h) => (/^#?[0-9a-f]{6}$/i.test(h) ? `#${h.replace(/^#/, '').toLowerCase()}` : null);
   const hex = parts.map(norm);
   if (parts.length <= 2 && hex.every(Boolean)) return { mode: 'hex', value: hex.length === 1 ? [hex[0], hex[0]] : hex };
-  throw new Error(`Burst colour "${v}" is not auto, #rrggbb or #rrggbb/#rrggbb`);
+  throw new Error(`Burst colour "${v}" is not auto, sample, #rrggbb or #rrggbb/#rrggbb`);
+}
+
+/** "auto" -> the palette colour that stands out most from the burst; "#rrggbb"; empty -> leave it. */
+export function parseTitleColour(cell) {
+  const v = String(cell ?? '').trim();
+  if (!v) return { mode: 'default' };
+  if (/^auto$/i.test(v)) return { mode: 'auto' };
+  if (/^#?[0-9a-f]{6}$/i.test(v)) return { mode: 'hex', value: `#${v.replace(/^#/, '').toLowerCase()}` };
+  throw new Error(`Title colour "${v}" is not auto or #rrggbb`);
+}
+
+/* ---------------------------------------------------------- comic palette */
+
+/**
+ * The colours "auto" may choose from, for the burst and for the title. The
+ * first three are CSC's own; the other four were chosen to fill the wheel
+ * around them at full comic-print brightness: a pure red, an orange between
+ * red and yellow, a purple between cyan and pink, and a green between yellow
+ * and cyan.
+ */
+export const COMIC_PALETTE = Object.freeze([
+  { name: 'pink', hex: '#ec008c' },
+  { name: 'yellow', hex: '#fff200' },
+  { name: 'cyan', hex: '#00aeef' },
+  { name: 'red', hex: '#ff0000' },
+  { name: 'orange', hex: '#ff8000' },
+  { name: 'purple', hex: '#8a2be2' },
+  { name: 'green', hex: '#00b140' },
+]);
+
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+/** Hue in degrees, and chroma 0..1 -- how coloured, as opposed to grey, black or white. */
+export function hueChroma(r, g, b) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), c = mx - mn;
+  if (!c) return { h: 0, c: 0 };
+  let h;
+  if (mx === r) h = ((g - b) / c) % 6;
+  else if (mx === g) h = (b - r) / c + 2;
+  else h = (r - g) / c + 4;
+  return { h: (h * 60 + 360) % 360, c: c / 255 };
+}
+
+export const hueDistance = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+
+export const HUE_BINS = 36;
+
+/**
+ * The subject's hues: a 36-bin histogram of its opaque pixels, each weighted
+ * by its chroma. Chroma rather than HSV saturation, because HSV calls a
+ * near-black pixel with a little noise in it fully saturated -- and a cut-out
+ * is full of dark hair and shadow that has no colour worth avoiding.
+ */
+export function subjectHues(rgba, w, h, { alphaMin = 128 } = {}) {
+  const bins = new Float64Array(HUE_BINS);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    if (rgba[i + 3] < alphaMin) continue;
+    const { h: hue, c } = hueChroma(rgba[i], rgba[i + 1], rgba[i + 2]);
+    if (c > 0) bins[Math.floor(hue / (360 / HUE_BINS)) % HUE_BINS] += c;
+  }
+  return bins;
+}
+
+/**
+ * How far a hue stands from the subject: the weighted mean distance to its
+ * hues, each distance capped at 90 degrees so a colour is not rewarded for
+ * being opposite one hue while sitting on top of another. 90 for a subject
+ * with no colour at all.
+ */
+export function standOff(hue, bins) {
+  let s = 0, wsum = 0;
+  bins.forEach((wt, i) => {
+    if (!wt) return;
+    s += wt * Math.min(90, hueDistance(hue, (i + 0.5) * (360 / HUE_BINS)));
+    wsum += wt;
+  });
+  return wsum ? s / wsum : 90;
+}
+
+/** The two burst halves must read as two colours. */
+export const PAIR_MIN_GAP = 40;
+
+/**
+ * The burst pair: the two palette colours that stand furthest from the
+ * subject, judged by the weaker of the two (so neither half sits on the
+ * subject), then by their total, then by palette order -- every tie broken
+ * the same way, so the same cut-out always gets the same pair. The better
+ * of the two goes on the left.
+ */
+export function chooseBurst(bins, palette = COMIC_PALETTE) {
+  const scored = palette.map((p, i) => ({ ...p, i, hue: hueChroma(...rgbOf(p.hex)).h, score: standOff(hueChroma(...rgbOf(p.hex)).h, bins) }));
+  const r3 = (x) => Math.round(x * 1000) / 1000;
+  let best = null;
+  for (let a = 0; a < scored.length; a++) {
+    for (let b = a + 1; b < scored.length; b++) {
+      const A = scored[a], B = scored[b];
+      if (hueDistance(A.hue, B.hue) < PAIR_MIN_GAP) continue;
+      const key = [r3(Math.min(A.score, B.score)), r3(A.score + B.score)];
+      if (!best || key[0] > best.key[0] || (key[0] === best.key[0] && key[1] > best.key[1])) best = { key, A, B };
+    }
+  }
+  const [left, right] = best.A.score >= best.B.score ? [best.A, best.B] : [best.B, best.A];
+  return {
+    left: left.hex, right: right.hex, names: [left.name, right.name],
+    scores: Object.fromEntries(scored.map((s) => [s.name, Math.round(s.score * 10) / 10])),
+  };
+}
+
+/** WCAG relative luminance and contrast ratio. */
+export function luminance(hex) {
+  const [r, g, b] = rgbOf(hex).map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+export function contrastRatio(a, b) {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
+/**
+ * The title colour against a burst pair: the palette colour (not one of the
+ * pair) whose weaker contrast against the two halves is strongest. Palette
+ * order breaks a tie. It is drawn with a black key line regardless.
+ */
+export function chooseTitle(pair, palette = COMIC_PALETTE) {
+  let best = null;
+  for (const p of palette) {
+    if (p.hex === pair[0] || p.hex === pair[1]) continue;
+    const c = Math.min(contrastRatio(p.hex, pair[0]), contrastRatio(p.hex, pair[1]));
+    if (!best || Math.round(c * 1000) > Math.round(best.c * 1000)) best = { ...p, c };
+  }
+  return { hex: best.hex, name: best.name, contrast: Math.round(best.c * 100) / 100 };
 }
 
 /** Optional per-row Zoom / OffsetX / OffsetY. Present and not a number is an error. */

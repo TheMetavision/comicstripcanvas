@@ -27,11 +27,15 @@ import {
   renderMarks, waitForRender, reasonFrom, uploadKeys, dryRunReport,
 } from './compose-lib.mjs';
 import {
-  REPO, DIST, startServer, launch, openStudio, main, checkBuild,
+  REPO, DIST, startServer, launch, openStudio, main, checkBuild, detectFace,
 } from './compose.mjs';
 import {
-  COVER_SUBJECT_FIT, alphaBounds, scaleBounds, fitCutout,
+  COVER_SUBJECT_FIT, COVER_FACE_FIT, alphaBounds, scaleBounds, fitCutout, polygonTopAt, topOver, fitFace,
+  placeCover,
 } from '../../src/scripts/subject-fit.js';
+import {
+  COMIC_PALETTE, parseTitleColour, subjectHues, chooseBurst, chooseTitle, standOff, contrastRatio,
+} from './compose-lib.mjs';
 import { coverPaletteList } from '../../src/scripts/cover-border.js';
 
 const require = createRequire(path.join(REPO, 'package.json'));
@@ -250,6 +254,89 @@ say('\n7. default placement');
     `${JSON.stringify(tight.clamped)} top ${tight.achieved.top}`);
 }
 
+/* ───────────────────────────────────────────── 7b. face fit */
+say('\n7b. fit by face');
+{
+  const panel = { x: 397, y: 378, width: 3411, height: 5000 };
+  const band = (top, bottom = top + 800) => [{ x: 0, y: top }, { x: 4200, y: top }, { x: 4200, y: bottom }, { x: 0, y: bottom }];
+  /* A tilted box, top edge rising to the right: 3200 at x 0, 2800 at x 4000. */
+  const tilted = [{ x: 0, y: 3200 }, { x: 4000, y: 2800 }, { x: 4000, y: 3600 }, { x: 0, y: 4000 }];
+  ok(Math.abs(polygonTopAt(tilted, 2000) - 3000) < 1e-9, 'the top edge is read where a vertical line meets it', polygonTopAt(tilted, 2000));
+  ok(polygonTopAt(tilted, 5000) === Infinity, 'outside the title there is no edge');
+  ok(Math.abs(topOver(tilted, 1000, 3000) - 2900) < 1e-9, 'over a span, the highest point of the edge counts', topOver(tilted, 1000, 3000));
+
+  const W = 3000, H = 4500;
+  const longFig = { natW: W, natH: H, panel, bounds: { x0: 600, y0: 300, x1: 2400, y1: H - 1, headCx: 1500 },
+    face: { x: 1200, y: 600, w: 600, h: 800 }, titlePoly: band(3000), pageBottom: 5800 };
+  const ff = fitFace(longFig);
+  ok(ff.ok && Math.abs(ff.face.height - COVER_FACE_FIT.faceH) < 8 && Math.abs(ff.face.cx - COVER_FACE_FIT.faceCx) < 3,
+    'the face is made the target height, centred on the target x', `h ${ff.face.height.toFixed(0)} cx ${ff.face.cx.toFixed(0)}`);
+  ok(ff.face.chin <= 3000 - COVER_FACE_FIT.margin + 0.5, 'and its chin sits above the title, with the margin', `chin ${ff.face.chin.toFixed(0)}`);
+  ok(ff.bottom >= 5800, 'and the cut-out still bleeds off the page', ff.bottom.toFixed(0));
+  ok(placeCover(longFig).status === 'face', 'placeCover: face');
+
+  const highTitle = fitFace({ ...longFig, titlePoly: band(2000) });
+  ok(highTitle.ok && highTitle.zoom < ff.zoom && highTitle.face.chin <= 2000 - COVER_FACE_FIT.margin + 0.5,
+    'a title higher up: the zoom comes down until the chin clears it', `zoom ${ff.zoom} → ${highTitle.zoom}`);
+  ok(highTitle.face.top >= COVER_FACE_FIT.faceTopMin - 0.5, 'rather than the face being pushed up under the masthead',
+    `face top ${highTitle.face.top.toFixed(0)}`);
+
+  const none = placeCover({ ...longFig, face: null });
+  ok(none.status === 'needs-placement' && /no face/.test(none.reason), 'no face found: NEEDS PLACEMENT, saying why', none.reason);
+  ok(none.zoom === fitCutout(longFig).zoom, 'and the preview still shows the old rule');
+
+  /* A cut-out that ends just below the face: the face fit cannot bleed it. */
+  const short = { natW: W, natH: H, panel, bounds: { x0: 1000, y0: 50, x1: 2000, y1: 500, headCx: 1500 },
+    face: { x: 1300, y: 100, w: 300, h: 300 }, titlePoly: band(3000), pageBottom: 5800 };
+  const sf = fitFace(short);
+  ok(!sf.ok && /above the page bottom/.test(sf.reason), 'bleed check: a face fit that leaves the bottom short is refused', sf.reason);
+  const fb = placeCover(short);
+  ok(fb.status === 'fallback' && fb.face.clear, 'and the old rule is used when it keeps the title off the face',
+    `${fb.status}, chin ${Math.round(fb.face.chin)}`);
+  const np = placeCover({ ...short, titlePoly: band(1500) });
+  ok(np.status === 'needs-placement' && /old rule puts the title over the face/.test(np.reason),
+    'but not when the old rule puts the title over the face: NEEDS PLACEMENT', np.reason);
+
+  /* A head-only cut-out: the face fills the image, so at zoom 1 the title is on it. */
+  const tight = placeCover({ natW: 3600, natH: 5400, panel, bounds: { x0: 0, y0: 0, x1: 3599, y1: 5399, headCx: 1800 },
+    face: { x: 500, y: 1000, w: 2600, h: 3400 }, titlePoly: band(3000), pageBottom: 5800 });
+  ok(tight.status === 'needs-placement' && /every zoom/.test(tight.reason), 'a cut-out too tight to the face: NEEDS PLACEMENT', tight.reason);
+}
+
+/* ───────────────────────────────────────────── 7c. palette */
+say('\n7c. burst and title colours');
+{
+  ok(COMIC_PALETTE.slice(0, 3).map((p) => p.hex).join() === '#ec008c,#fff200,#00aeef', 'the palette leads with CSC pink, yellow and cyan');
+  ok(COMIC_PALETTE.length === 7, 'plus a red, an orange, a purple and a green', COMIC_PALETTE.slice(3).map((p) => `${p.name} ${p.hex}`).join(', '));
+  /* A warm subject: skin and an orange shirt, on mostly black. */
+  const px = (cols) => { const d = new Uint8Array(cols.length * 4); cols.forEach(([r, g, b, a = 255], i) => d.set([r, g, b, a], i * 4)); return d; };
+  const warm = px([...Array(60).fill([230, 160, 120]), ...Array(30).fill([240, 120, 20]), ...Array(200).fill([10, 10, 10]),
+    ...Array(100).fill([0, 200, 255, 0])]);
+  const bins = subjectHues(warm, 390, 1);
+  ok(bins.reduce((a, b) => a + b, 0) > 0 && bins.slice(18).every((v) => v === 0), 'see-through pixels and black do not count; the warm ones do');
+  const pick = chooseBurst(bins);
+  ok(!pick.names.some((n) => ['orange', 'red', 'yellow'].includes(n)), 'a warm subject gets a burst away from its hues', pick.names.join(' + '));
+  ok(pick.scores[pick.names[0]] >= pick.scores[pick.names[1]], 'the stronger of the two goes on the left');
+  ok(JSON.stringify(chooseBurst(bins)) === JSON.stringify(pick) && JSON.stringify(chooseBurst(Float64Array.from(bins))) === JSON.stringify(pick),
+    'the same subject always gets the same pair');
+  const cool = chooseBurst(subjectHues(px(Array(50).fill([20, 90, 230])), 50, 1));
+  ok(!cool.names.includes('cyan') && !cool.names.includes('purple'), 'a blue subject gets a warm burst', cool.names.join(' + '));
+  const grey = chooseBurst(new Float64Array(36));
+  ok(grey.names.join() === 'pink,yellow', 'a subject with no colour: palette order decides (pink + yellow)', grey.names.join(' + '));
+  ok(standOff(0, new Float64Array(36)) === 90, 'nothing to stand off from scores the cap');
+
+  const t = chooseTitle([pick.left, pick.right]);
+  ok(![pick.left, pick.right].includes(t.hex), 'the title is never one of the burst colours', `${t.name} on ${pick.names.join('/')}`);
+  const best = Math.max(...COMIC_PALETTE.filter((p) => ![pick.left, pick.right].includes(p.hex))
+    .map((p) => Math.min(contrastRatio(p.hex, pick.left), contrastRatio(p.hex, pick.right))));
+  ok(Math.abs(t.contrast - Math.round(best * 100) / 100) < 0.01, 'it is the strongest contrast against both halves', t.contrast);
+  ok(JSON.stringify(chooseTitle([pick.left, pick.right])) === JSON.stringify(t), 'and the same every time');
+  ok(parseBurst('sample').mode === 'sample' && parseBurst('Sample').mode === 'sample', '"sample" keeps the old take-colours-from-photo');
+  ok(parseTitleColour('auto').mode === 'auto' && parseTitleColour('FF0000').value === '#ff0000' && parseTitleColour('').mode === 'default',
+    'Title colour: auto, a hex, or empty');
+  ok(throws(() => parseTitleColour('blue')), 'anything else is refused');
+}
+
 /* ───────────────────────────────────────────── browser sections */
 let buildOk = true;
 try { checkBuild(); } catch (e) { buildOk = false; say(`\n  (browser sections skipped: ${e.message})`); fail++; }
@@ -272,7 +359,7 @@ if (buildOk) {
     {
       const studio = await openStudio(browser, server.origin);
       const members = await studio.page.evaluate(() => Object.keys(window.__cscStudio || {}).sort().join(','));
-      ok(members === 'exportDesign,fitSubject,placeFile,sampleColours,setBg,setText,template',
+      ok(members === 'exportDesign,fieldOutline,fitSubject,placeFile,sampleColours,setBg,setText,template,textColours',
         'studio mode exposes the hook', members);
       ok(await studio.page.evaluate(() => Object.isFrozen(window.__cscStudio)), 'and it is frozen');
       await studio.context.close();
@@ -373,6 +460,53 @@ if (buildOk) {
         'fitSubject() with no numbers puts the head at the target and bleeds the bottom',
         `zoom ${fitted.zoom}, top ${fitted.fit.achieved.top.toFixed(0)}, bottom ${fitted.fit.achieved.bottom.toFixed(0)}`);
       ok(fitted.zoom === fitted.fit.zoom && fitted.offsetY === fitted.fit.oy, 'layout() kept the fitted numbers (no clamp)');
+
+      /* The face fit, through the page, against the title as drawn. The
+         fixture's head is an ellipse at (470, 330) with radii 150 x 180. */
+      const FACE = { x: 330, y: 170, w: 280, h: 330 };
+      const fm = await openStudio(browser, server.origin);
+      const faced = await fm.page.evaluate(async ({ u, face }) => {
+        const H = window.__cscStudio;
+        const blob = await (await fetch(u)).blob();
+        await H.placeFile('art', new File([blob], 'fixture-cutout.png', { type: 'image/png' }));
+        H.setText({ title: 'KA-POW!' });
+        await document.fonts.ready;
+        const poly = H.fieldOutline('title');
+        const withFace = H.fitSubject('art', { face });
+        const noFace = H.fitSubject('art', { face: null });
+        const override = H.fitSubject('art', { face, zoom: 1.5, offsetX: 0, offsetY: 0 });
+        return { poly, withFace, noFace, override };
+      }, { u: server.offer(art), face: FACE });
+      await fm.context.close();
+      const titleTop = Math.min(...faced.poly.map((p) => p.y));
+      ok(faced.poly.length === 4 && titleTop > 2400 && titleTop < 3800, 'fieldOutline reads the title off the scene',
+        `top ${Math.round(titleTop)}, x ${Math.round(Math.min(...faced.poly.map((p) => p.x)))}..${Math.round(Math.max(...faced.poly.map((p) => p.x)))}`);
+      const wf = faced.withFace;
+      ok(wf.status === 'face' && wf.face.clear && wf.face.chin <= wf.face.titleTop - COVER_FACE_FIT.margin + 0.5,
+        'with a face: fitted by it, chin above the drawn title', `zoom ${wf.zoom}, chin ${Math.round(wf.face.chin)}, title ${Math.round(wf.face.titleTop)}`);
+      ok(Math.abs(wf.face.height - COVER_FACE_FIT.faceH) < 10 || wf.zoom < 4, 'at the target face height unless the title forced it smaller',
+        `face ${Math.round(wf.face.height)}`);
+      ok(faced.noFace.status === 'needs-placement', 'with no face: NEEDS PLACEMENT', faced.noFace.reason);
+      ok(faced.override.status === 'override' && faced.override.zoom === 1.5, 'Zoom / OffsetX / OffsetY override the face fit');
+
+      /* Title colour through its own pickers, against driving them by hand. */
+      const tc = await openStudio(browser, server.origin);
+      const viaHookColours = await tc.page.evaluate(() => {
+        window.__cscStudio.textColours('title', { colours: ['#fff200'], keyLine: '#000000' });
+        return window.__cscStudio.exportDesign().recipe;
+      });
+      await tc.context.close();
+      const tm = await openStudio(browser, server.origin);
+      const viaPickers = await tm.page.evaluate(() => {
+        const pickers = document.querySelector('#tx-title').closest('.b-fld').querySelectorAll('.b-fld-top input[type="color"]');
+        [['#fff200', 0], ['#000000', 1]].forEach(([v, i]) => { pickers[i].value = v; pickers[i].dispatchEvent(new Event('input', { bubbles: true })); });
+        return window.__cscStudio.exportDesign().recipe;
+      });
+      await tm.context.close();
+      const titleOf = (r) => r.text.find((t) => t.id === 'title');
+      ok(JSON.stringify(titleOf(viaHookColours).colours) === '["#fff200"]' && titleOf(viaHookColours).keyLine === '#000000',
+        'textColours records the title colour and black key line in the recipe', JSON.stringify(titleOf(viaHookColours).colours));
+      ok(JSON.stringify(viaHookColours) === JSON.stringify(viaPickers), 'exactly as a manual edit of its pickers does (whole recipe)');
     }
 
     /* ─────────────────────────────── 10. save guards */
@@ -383,6 +517,8 @@ if (buildOk) {
       fs.mkdirSync(path.join(artRoot, 'Fixture Two'), { recursive: true });
       await fixturePng(path.join(artRoot, 'Fixture One', 'one-cutout.png'));
       await fixturePng(path.join(artRoot, 'Fixture Two', 'two-cutout.png'));
+      const df = detectFace(path.join(artRoot, 'Fixture One', 'one-cutout.png'));
+      ok(Array.isArray(df.faces), 'face.py runs through python and OpenCV YuNet', `${df.faces.length} face(s) on the drawn fixture`);
       const head = 'Cover,Status,Approved,Caption 1,Caption 2,Issue date,Notes / to check,Artwork in folder,Title,'
         + 'Masthead,Issue no.,Page count,Launch,Price,Burst colour,Slug,Product ID';
       const csv = path.join(TMP, 'sheet.csv');
@@ -402,9 +538,10 @@ if (buildOk) {
       const spy = [];
       const fetchImpl = async (...a) => { spy.push(String(a[0])); throw new Error('nothing may be sent'); };
       const quiet = () => {};
+      const findFace = () => ({ face: { x: 330, y: 170, w: 280, h: 330, score: 0.9 }, faces: [{}] });
       try {
         const dry = await main(['--csv', csv, '--art-root', artRoot, '--out', path.join(TMP, 'out-dry', 'run1'),
-          '--save', '--dry-run'], { log: quiet, fetchImpl });
+          '--save', '--dry-run'], { log: quiet, fetchImpl, findFace });
         const one = dry.rows.find((r) => r.slug === 'fixture-one'), two = dry.rows.find((r) => r.slug === 'fixture-two');
         ok(one.result === 'ok' && one.wouldSend && one.wouldSend.productId === 'PRODUCT1', 'dry run: the approved row is built and reported',
           one.result === 'ok' ? `upload ${one.wouldSend.uploads[0].bytes} bytes, title "${one.wouldSend.title}"` : one.detail);
@@ -423,7 +560,7 @@ if (buildOk) {
         process.env.CSC_INTERNAL_SECRET = process.env.CSC_INTERNAL_SECRET || 'test-only';
         const sanity = { getDocument: async () => { spy.push('sanity'); return null; } };
         const live = await main(['--csv', unapproved, '--art-root', artRoot, '--out', path.join(TMP, 'out-live', 'run1'),
-          '--save'], { log: quiet, fetchImpl, sanity });
+          '--save'], { log: quiet, fetchImpl, sanity, findFace });
         ok(live.rows.every((r) => r.result === 'skipped' && /not approved/.test(r.detail)), '--save: every unapproved row is refused',
           live.rows.map((r) => `${r.slug}:${r.result}`).join(' '));
         ok(spy.length === 0 && outside.length === 0 && live.apiCalls.length === 0, '--save: and nothing was sent or read',

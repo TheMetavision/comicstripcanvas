@@ -47,6 +47,164 @@ export const COVER_SUBJECT_FIT = Object.freeze({
   headCx: 2154,
 });
 
+/*
+ * FIT BY FACE -- the default since the pilot review. Stretching every cut-out
+ * from the top target to the bottom one only suits a long figure like Bobby
+ * Moore's; on a head-and-shoulders cut-out it put the KA-POW! title across the
+ * face. So the face decides the zoom.
+ *
+ * The face boxes come from OpenCV YuNet (tools/builder/face.py) on each hand-
+ * made cover's own artwork, mapped through that cover's retained transform:
+ *
+ *                 face top  face height  chin    centre x  centre y
+ *   Bobby Moore     514        1026      1540     2165      1027
+ *   Walter White    875        3503      4379     2089      2627
+ *   Bruce Lee       648        1619      2266     1833      1457   (left out, as before)
+ *
+ * faceH, faceCx and faceCy are the means of Bobby Moore and Walter White.
+ * Walter White's own cover would not pass the chin rule -- the title crosses
+ * his mouth -- which is why the chin rule is a constraint applied after the
+ * target rather than a number averaged into it.
+ *
+ * margin is chosen, not measured: 80 canvas units, about 0.3 in at the 16 x 24
+ * face, between the chin and the top of the title's ink.
+ *
+ * faceTopMin is the highest a face sits on any of the hand-made covers (Bobby
+ * Moore's, 514): lifting a face clear of the title may not push it above
+ * that and up under the masthead -- the zoom comes down instead.
+ */
+export const COVER_FACE_FIT = Object.freeze({
+  faceH: 2265,
+  faceCx: 2127,
+  faceCy: 1827,
+  margin: 80,
+  faceTopMin: 514,
+});
+
+/** The polygon's upper boundary at x: the smallest y where a vertical line meets an edge. */
+export function polygonTopAt(poly, x) {
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const lo = Math.min(a.x, b.x), hi = Math.max(a.x, b.x);
+    if (x < lo || x > hi) continue;
+    const y = a.x === b.x ? Math.min(a.y, b.y) : a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x);
+    if (y < best) best = y;
+  }
+  return best;
+}
+
+/** The highest point of the polygon's top edge anywhere over [x0, x1]. Infinity: no overlap. */
+export function topOver(poly, x0, x1, samples = 32) {
+  let best = Infinity;
+  for (let i = 0; i <= samples; i++) best = Math.min(best, polygonTopAt(poly, x0 + (x1 - x0) * i / samples));
+  for (const p of poly) if (p.x >= x0 && p.x <= x1) best = Math.min(best, p.y);
+  return best;
+}
+
+/* The image placed at a zoom, with layout()'s clamp. Positions are what the
+   image's own pixel (sx, sy) should land on, in canvas units. */
+function placeAt({ natW, natH, panel: p, zoom, sx, sy, tx, ty }) {
+  const z = +zoom.toFixed(4);
+  const base = Math.max(p.width / natW, p.height / natH), k = base * z;
+  const dw = natW * k, dh = natH * k;
+  const cx = p.x + (p.width - dw) / 2, cy = p.y + (p.height - dh) / 2;
+  const mx = Math.floor(Math.max(0, (dw - p.width) / 2)), my = Math.floor(Math.max(0, (dh - p.height) / 2));
+  const wantX = tx - sx * k - cx, wantY = ty - sy * k - cy;
+  const ox = Math.round(Math.max(-mx, Math.min(mx, wantX)));
+  const oy = Math.round(Math.max(-my, Math.min(my, wantY)));
+  return {
+    zoom: z, ox, oy, k, base,
+    at: (u, v) => ({ x: cx + ox + u * k, y: cy + oy + v * k }),
+    clamped: { x: Math.abs(ox - wantX) > 1, y: Math.abs(oy - wantY) > 1 },
+  };
+}
+
+/** Where the face lands under a placement, and how far its chin is from the title. */
+export function faceUnder(pl, face, titlePoly, margin) {
+  const tl = pl.at(face.x, face.y), br = pl.at(face.x + face.w, face.y + face.h);
+  const titleTop = titlePoly ? topOver(titlePoly, tl.x, br.x) : Infinity;
+  return { top: tl.y, chin: br.y, height: br.y - tl.y, cx: (tl.x + br.x) / 2, x0: tl.x, x1: br.x,
+    titleTop, clear: br.y <= titleTop - margin + 0.5 };
+}
+
+/**
+ * Zoom so the face is the target height and its centre on the target x, at
+ * the target centre y unless that would put the chin within `margin` of the
+ * title's top edge, in which case it goes up. If the pan clamp will not let
+ * it go up far enough, the zoom comes down (never below minZoom) until it
+ * does. Then the cut-out's bottom must still bleed past the page.
+ *
+ * @returns {{ok, reason?, zoom, ox, oy, face, bottom, clamped}}
+ */
+export function fitFace({ natW, natH, panel, face, bounds, titlePoly, pageBottom,
+  target = COVER_FACE_FIT, zoom = null, minZoom = 1, maxZoom = 4 }) {
+  const base = Math.max(panel.width / natW, panel.height / natH);
+  const wanted = target.faceH / face.h / base;
+  const start = zoom ?? Math.min(maxZoom, Math.max(minZoom, wanted));
+  const fcx = face.x + face.w / 2, fcy = face.y + face.h / 2;
+  let found = null;
+  for (let z = start; z >= minZoom - 1e-9; z = zoom != null ? -1 : +(z - 0.005).toFixed(4)) {
+    let pl = placeAt({ natW, natH, panel, zoom: z, sx: fcx, sy: fcy, tx: target.faceCx, ty: target.faceCy });
+    let f = faceUnder(pl, face, titlePoly, target.margin);
+    if (!f.clear && Number.isFinite(f.titleTop)) {
+      const lift = f.chin - (f.titleTop - target.margin);
+      pl = placeAt({ natW, natH, panel, zoom: z, sx: fcx, sy: fcy, tx: target.faceCx, ty: target.faceCy - lift });
+      f = faceUnder(pl, face, titlePoly, target.margin);
+    }
+    if (f.clear && f.top >= target.faceTopMin - 0.5) { found = { pl, f }; break; }
+    if (zoom != null) break;
+  }
+  if (!found) {
+    return { ok: false, reason: zoom != null
+      ? `at zoom ${zoom} the face cannot clear the title without going up under the masthead`
+      : 'the title is over the face at every zoom down to 1 (the cut-out is too tight to the face)' };
+  }
+  const { pl, f } = found;
+  const bottom = pl.at(0, bounds.y1 + 1).y;
+  const out = { zoom: pl.zoom, ox: pl.ox, oy: pl.oy, face: f, bottom, clamped: { zoom: pl.zoom !== +start.toFixed(4), ...pl.clamped } };
+  if (bottom < pageBottom) {
+    return { ...out, ok: false, reason: `the cut-out ends at y ${Math.round(bottom)}, above the page bottom (${pageBottom})` };
+  }
+  return { ...out, ok: true };
+}
+
+/**
+ * The whole decision, for the studio hook.
+ *
+ *   face       the face fit worked
+ *   fallback   it did not (no bleed), and the old top-to-bottom rule keeps
+ *              the title off the face, so that is used
+ *   needs-placement   neither: a person has to place it. The placement
+ *              returned is the face fit's attempt where there is one, else
+ *              the old rule's, so the preview still shows something.
+ *
+ * With no face there is nothing to check the old rule against, so that is
+ * always needs-placement.
+ */
+export function placeCover({ natW, natH, panel, bounds, face, titlePoly, pageBottom,
+  target = COVER_FACE_FIT, maxZoom = 4 }) {
+  const old = fitCutout({ natW, natH, panel, bounds, maxZoom });
+  const asOld = { zoom: old.zoom, ox: old.ox, oy: old.oy };
+  if (!face) {
+    return { status: 'needs-placement', reason: 'no face found, so the old rule cannot be checked against the title', ...asOld, old };
+  }
+  const ff = fitFace({ natW, natH, panel, face, bounds, titlePoly, pageBottom, target, maxZoom });
+  if (ff.ok) return { status: 'face', ...ff };
+  const oldPl = placeAt({ natW, natH, panel, zoom: old.zoom, sx: 0, sy: 0, tx: 0, ty: 0 });
+  /* placeAt above only builds the mapping; pin it to the old rule's offsets. */
+  const k = oldPl.k, dw = natW * k, dh = natH * k;
+  const cx = panel.x + (panel.width - dw) / 2 + old.ox, cy = panel.y + (panel.height - dh) / 2 + old.oy;
+  const oldFace = faceUnder({ at: (u, v) => ({ x: cx + u * k, y: cy + v * k }) }, face, titlePoly, target.margin);
+  if (oldFace.clear) return { status: 'fallback', reason: ff.reason, ...asOld, face: oldFace, old };
+  return {
+    status: 'needs-placement',
+    reason: `${ff.reason}; the old rule puts the title over the face (chin ${Math.round(oldFace.chin)}, title top ${Math.round(oldFace.titleTop)})`,
+    ...(ff.zoom ? { zoom: ff.zoom, ox: ff.ox, oy: ff.oy, face: ff.face } : { ...asOld, face: oldFace }),
+    old, faceFit: ff,
+  };
+}
+
 /* A pixel counts as subject at half opacity -- the line the colour sampler
    uses. A row or column counts once it holds 5% of the busiest one's opaque
    pixels, which ignores specks and faint halo without clipping hair. The head

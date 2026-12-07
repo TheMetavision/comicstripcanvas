@@ -69,7 +69,7 @@ import { hiddenControls } from './builder-locks.js';
 /* Default placement of a cut-out, for the studio's batch hook only. Pure
    arithmetic -- see the header of subject-fit.js for where its targets came
    from. Nothing in the customer or customise path calls it. */
-import { alphaBounds, scaleBounds, fitCutout } from './subject-fit.js';
+import { alphaBounds, scaleBounds, fitCutout, placeCover } from './subject-fit.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg', SR = 0.065;
 
@@ -6224,6 +6224,21 @@ export function initProductBuilder() {
     };
     const given = (v) => (v === undefined || v === null || v === '' ? null : Number(v));
     const HEX = /^#[0-9a-f]{6}$/i;
+    /* A field's text box, grown by half its key line, through the rotation
+       layout() gave it -- in canvas units, read off the live scene. */
+    const outlineOf = (id) => {
+      const el = nodes['t-' + id];
+      if (!el) throw new Error(`No text field "${id}" on ${TK}`);
+      const b = el.getBBox();
+      const pad = (parseFloat(el.style.strokeWidth) || 0) / 2;
+      const t = el.transform && el.transform.baseVal && el.transform.baseVal.consolidate();
+      const m = t ? t.matrix : null;
+      const pt = (x, y) => (m ? { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f } : { x, y });
+      return [
+        pt(b.x - pad, b.y - pad), pt(b.x + b.width + pad, b.y - pad),
+        pt(b.x + b.width + pad, b.y + b.height + pad), pt(b.x - pad, b.y + b.height + pad),
+      ];
+    };
 
     window.__cscStudio = Object.freeze({
       /** Switch template by pressing the switch's own button. */
@@ -6268,17 +6283,30 @@ export function initProductBuilder() {
       },
 
       /**
+       * A field's outline in canvas units, as drawn: its text's box, grown by
+       * half the key line, through the rotation layout() gave it. Read off
+       * the scene, so it is wherever the title actually is.
+       */
+      fieldOutline(id) { return outlineOf(id); },
+
+      /**
        * Default placement for a cut-out on the Classic cover, or the operator's
        * own numbers. opts.zoom / offsetX / offsetY each win over the fit where
        * given; with a zoom alone the offsets are fitted for that zoom. layout()
        * clamps the result exactly as it clamps a drag.
+       *
+       * With opts.face present -- a box from tools/builder/face.py in the
+       * image's own pixels, or null when none was found -- the face decides
+       * (subject-fit.js placeCover, against the title's real outline).
+       * Without it, the original top-to-bottom rule.
        */
       fitSubject(panelId, opts = {}) {
         panelOf(panelId);
         const s = state.get(panelId), n = nodes[panelId];
         if (!s || s.demo) throw new Error(`${panelId} holds no artwork to fit`);
         const zoomIn = given(opts.zoom), oxIn = given(opts.offsetX), oyIn = given(opts.offsetY);
-        let fit = null, bounds = null;
+        const overridden = zoomIn !== null || oxIn !== null || oyIn !== null;
+        let fit = null, bounds = null, decision = null;
         if (bleeds(panelId)) {
           /* Measured on a copy no more than 1200px on its long side: plenty
              for a box, and a 5000px cut-out read whole is 100 MB of pixels. */
@@ -6288,7 +6316,14 @@ export function initProductBuilder() {
           const g = cv.getContext('2d', { willReadFrequently: true });
           g.drawImage(el, 0, 0, w, h);
           bounds = scaleBounds(alphaBounds(g.getImageData(0, 0, w, h).data, w, h), s.natW / w, s.natH / h);
-          if (bounds) {
+          if (bounds && 'face' in opts && !overridden) {
+            decision = placeCover({
+              natW: s.natW, natH: s.natH, panel: n.panel, bounds, face: opts.face || null,
+              titlePoly: nodes['t-title'] ? outlineOf('title') : null,
+              pageBottom: T.canvas.height, maxZoom: maxZoomFor(panelId),
+            });
+            fit = { zoom: decision.zoom, ox: decision.ox, oy: decision.oy };
+          } else if (bounds) {
             fit = fitCutout({
               natW: s.natW, natH: s.natH, panel: n.panel, bounds, zoom: zoomIn, maxZoom: maxZoomFor(panelId),
             });
@@ -6306,8 +6341,35 @@ export function initProductBuilder() {
         refresh();
         return {
           zoom: s.zoom, offsetX: s.ox, offsetY: s.oy, bounds, fit,
+          status: overridden ? 'override' : (decision ? decision.status : 'auto'),
+          reason: decision ? decision.reason || null : null,
+          face: decision && decision.face ? decision.face : null,
           panel: panelRectOf(panelId), image: imageRect(panelId),
         };
+      },
+
+      /**
+       * A field's colours through its own colour pickers -- the swatches beside
+       * its textarea -- so recipe().text[id].colours and keyLine record them
+       * exactly as a manual edit would.
+       */
+      textColours(id, { colours = null, keyLine = null } = {}) {
+        const f = T.text.find((x) => x.id === id), inp = $(`tx-${id}`);
+        if (!f || !inp) throw new Error(`No editable text field ${id} on ${TK}`);
+        const all = [...inp.closest('.b-fld').querySelector('.b-fld-top').querySelectorAll('input[type="color"]')];
+        const fills = all.slice(0, f.colours.length);
+        const key = f.stroke !== null && f.stroke !== undefined ? all[f.colours.length] : null;
+        const want = [...(colours || []), ...(keyLine ? [keyLine] : [])];
+        if (!want.every((h) => HEX.test(String(h)))) throw new Error(`Not a #rrggbb colour: ${want.join(' / ')}`);
+        (colours || []).forEach((h, i) => {
+          if (!fills[i]) throw new Error(`${id} has ${fills.length} colour(s), not ${colours.length}`);
+          fills[i].value = h; fire(fills[i], 'input');
+        });
+        if (keyLine) {
+          if (!key) throw new Error(`${id} has no key line`);
+          key.value = keyLine; fire(key, 'input');
+        }
+        return { colours: f.colours.slice(), keyLine: f.stroke || null };
       },
 
       /** Type into each field's own textarea. An empty string empties it. */
