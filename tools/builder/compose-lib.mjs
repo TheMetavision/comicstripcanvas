@@ -314,19 +314,34 @@ export function contrastRatio(a, b) {
   return (x + 0.05) / (y + 0.05);
 }
 
+/* The title must stand at least this far off BOTH burst halves (WCAG
+   contrast ratio). White and black join the palette as candidates; white
+   is what is used when nothing reaches the floor. */
+export const TITLE_MIN_CONTRAST = 3;
+export const TITLE_WHITE = Object.freeze({ name: 'white', hex: '#ffffff' });
+export const TITLE_BLACK = Object.freeze({ name: 'black', hex: '#000000' });
+/** The key line each title colour is drawn with: white on black, black on everything else. */
+export const keyLineFor = (hex) => (String(hex).toLowerCase() === '#000000' ? '#ffffff' : '#000000');
+
 /**
- * The title colour against a burst pair: the palette colour (not one of the
- * pair) whose weaker contrast against the two halves is strongest. Palette
- * order breaks a tie. It is drawn with a black key line regardless.
+ * The title colour against a burst pair. Candidates are the palette (less
+ * the pair's own two) plus white and black. Only those with at least
+ * TITLE_MIN_CONTRAST against each half count; of those, the one whose
+ * weaker contrast is strongest wins, ties going to the earlier candidate
+ * (palette order, then white, then black). If none reaches the floor,
+ * white.
  */
 export function chooseTitle(pair, palette = COMIC_PALETTE) {
+  const candidates = [...palette.filter((p) => p.hex !== pair[0] && p.hex !== pair[1]), TITLE_WHITE, TITLE_BLACK];
   let best = null;
-  for (const p of palette) {
-    if (p.hex === pair[0] || p.hex === pair[1]) continue;
+  for (const p of candidates) {
     const c = Math.min(contrastRatio(p.hex, pair[0]), contrastRatio(p.hex, pair[1]));
+    if (c < TITLE_MIN_CONTRAST) continue;
     if (!best || Math.round(c * 1000) > Math.round(best.c * 1000)) best = { ...p, c };
   }
-  return { hex: best.hex, name: best.name, contrast: Math.round(best.c * 100) / 100 };
+  const floor = !best;
+  if (floor) best = { ...TITLE_WHITE, c: Math.min(contrastRatio(TITLE_WHITE.hex, pair[0]), contrastRatio(TITLE_WHITE.hex, pair[1])) };
+  return { hex: best.hex, name: best.name, keyLine: keyLineFor(best.hex), contrast: Math.round(best.c * 100) / 100, floor };
 }
 
 /** Optional per-row Zoom / OffsetX / OffsetY. Present and not a number is an error. */

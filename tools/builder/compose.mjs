@@ -49,7 +49,7 @@ import {
   DEFAULT_ART_ROOT, DEFAULT_SITE, ART_PANEL, readSheet, resolveArt, textFieldsFor, parseBurst,
   parseOverrides, planRows, readRunLogs, previouslyReplaced, postSave, postRerender, renderMarks,
   waitForRender, dryRunReport, validProductId, uploadKeys, parseTitleColour, chooseBurst, subjectHues,
-  chooseTitle,
+  chooseTitle, keyLineFor,
 } from './compose-lib.mjs';
 import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 
@@ -338,14 +338,14 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
   let titleChoice = null;
   if (title && title.mode !== 'default') {
     const pair = (first.art && first.art.artColours || []).slice(1, 3).map((h) => String(h).toLowerCase());
-    titleChoice = title.mode === 'hex' ? { hex: title.value } : chooseTitle(pair);
+    titleChoice = title.mode === 'hex' ? { hex: title.value, keyLine: keyLineFor(title.value) } : chooseTitle(pair);
   }
   const last = await page.evaluate((t) => {
     const H = window.__cscStudio;
-    const set = t ? H.textColours('title', { colours: [t], keyLine: '#000000' }) : null;
+    const set = t ? H.textColours('title', { colours: [t.hex], keyLine: t.keyLine }) : null;
     const { svg, recipe } = H.exportDesign();
     return { set, svg, recipe };
-  }, titleChoice ? titleChoice.hex : null);
+  }, titleChoice ? { hex: titleChoice.hex, keyLine: titleChoice.keyLine } : null);
   return { ...first, title: titleChoice, svg: last.svg, recipe: last.recipe };
 }
 

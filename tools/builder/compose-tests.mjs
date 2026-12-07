@@ -36,7 +36,7 @@ import {
 } from '../../src/scripts/subject-fit.js';
 import {
   COMIC_PALETTE, parseTitleColour, subjectHues, chooseBurst, chooseTitle, standOff, contrastRatio,
-  rankPairs, slugHash, strongestHue,
+  rankPairs, slugHash, strongestHue, keyLineFor,
 } from './compose-lib.mjs';
 import { coverPaletteList } from '../../src/scripts/cover-border.js';
 
@@ -403,9 +403,32 @@ say('\n7c. burst and title colours');
   const pick = chooseBurst(bins, { slug: 'del-boy' });
   const t = chooseTitle([pick.left, pick.right]);
   ok(![pick.left, pick.right].includes(t.hex), 'the title is never one of the burst colours', `${t.name} on ${pick.names.join('/')}`);
-  const bestT = Math.max(...COMIC_PALETTE.filter((p) => ![pick.left, pick.right].includes(p.hex))
-    .map((p) => Math.min(contrastRatio(p.hex, pick.left), contrastRatio(p.hex, pick.right))));
-  ok(Math.abs(t.contrast - Math.round(bestT * 100) / 100) < 0.01, 'it is the strongest contrast against both halves', t.contrast);
+  const cands = [...COMIC_PALETTE.filter((p) => ![pick.left, pick.right].includes(p.hex)), { hex: '#ffffff' }, { hex: '#000000' }];
+  const bestT = Math.max(...cands.map((p) => Math.min(contrastRatio(p.hex, pick.left), contrastRatio(p.hex, pick.right))));
+  ok(Math.abs(t.contrast - Math.round(bestT * 100) / 100) < 0.01 && t.contrast >= 3,
+    'it is the strongest contrast against both halves, white and black included, and at least 3:1', `${t.name} ${t.contrast}`);
+
+  /* The three pink/yellow covers of the last run, in the orders they came out. */
+  const PINK = '#ec008c', YELLOW = '#fff200';
+  for (const [slug, pair] of [['anthony-joshua', [YELLOW, PINK]], ['bob-marley-cover', [YELLOW, PINK]], ['ed-sheeran', [PINK, YELLOW]]]) {
+    const c = chooseTitle(pair);
+    ok(c.hex !== '#ff8000' && Math.min(contrastRatio(c.hex, PINK), contrastRatio(c.hex, YELLOW)) >= 3,
+      `${slug} (pink/yellow): no longer orange, and at least 3:1 against both`, `${c.name} ${c.contrast}:1, key line ${c.keyLine}`);
+  }
+  ok(contrastRatio('#ff8000', YELLOW) < 3, 'orange really was under the floor on yellow', contrastRatio('#ff8000', YELLOW).toFixed(2));
+  ok(chooseTitle([PINK, YELLOW]).name === 'black' && chooseTitle([PINK, YELLOW]).keyLine === '#ffffff', 'black on pink/yellow, with a white key line');
+
+  /* The floor: a near-black and a near-white burst leave nothing at 3:1. */
+  const flo = chooseTitle(['#202020', '#f0f0f0'], [{ name: 'cyan', hex: '#00aeef' }, { name: 'yellow', hex: '#fff200' }]);
+  ok(flo.floor && flo.hex === '#ffffff' && flo.keyLine === '#000000', 'nothing reaches 3:1 against both: white, with a black key line',
+    `${flo.name} ${flo.contrast}:1`);
+  ok(keyLineFor('#FFFFFF') === '#000000' && keyLineFor('#000000') === '#ffffff' && keyLineFor('#fff200') === '#000000',
+    'key lines: black for white (and the palette), white for black');
+  const every = ['cyan/purple', 'cyan/pink', 'pink/yellow', 'cyan/yellow', 'purple/red', 'purple/orange', 'purple/pink',
+    'cyan/orange', 'purple/yellow', 'cyan/red'].map((p) => p.split('/').map((n) => COMIC_PALETTE.find((q) => q.name === n).hex));
+  ok(every.every((pr) => { const c = chooseTitle(pr); return c.floor || c.contrast >= 3; }),
+    'every pair the 18 covers used gets a title at 3:1 or the white fallback',
+    every.map((pr) => chooseTitle(pr).name).join(', '));
   ok(parseBurst('sample').mode === 'sample', '"sample" keeps the old take-colours-from-photo');
   ok(parseTitleColour('auto').mode === 'auto' && parseTitleColour('FF0000').value === '#ff0000' && parseTitleColour('').mode === 'default',
     'Title colour: auto, a hex, or empty');
