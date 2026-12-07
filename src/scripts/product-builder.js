@@ -66,6 +66,10 @@ import {
 } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { customiseCutout } from './customise-variant.js';
 import { hiddenControls } from './builder-locks.js';
+/* Default placement of a cut-out, for the studio's batch hook only. Pure
+   arithmetic -- see the header of subject-fit.js for where its targets came
+   from. Nothing in the customer or customise path calls it. */
+import { alphaBounds, scaleBounds, fitCutout } from './subject-fit.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg', SR = 0.065;
 
@@ -6193,6 +6197,160 @@ export function initProductBuilder() {
      cover on screen whenever a design failed to open. */
   if (ADMIN) loadAdmin(); else if (CUSTOMISE) loadCustomise(); else load(INITIAL);
   try { if (!localStorage.getItem('csc-guide-seen')) showGuide(); } catch (e) { showGuide(); }
+
+  /* ---------- studio: the batch hook ---------- */
+  /**
+   * window.__cscStudio, for tools/builder/compose.mjs.
+   *
+   * The batch tool lays catalogue covers out through THIS page in a headless
+   * browser rather than reimplementing any of it, because the proof and the
+   * print are the same SVG and layout is never recalculated anywhere else.
+   * So every member is a thin wrapper round a path the studio's own controls
+   * already take: the template switch's button, place() (what a panel drop
+   * calls), the text field's own textarea, the "Take colours from photo"
+   * button, the burst colour pickers, exportSVG() and recipe(). The one new
+   * thing is fitSubject's default placement, which only decides the zoom and
+   * offset a drag and the zoom slider would otherwise set.
+   *
+   * Studio only. The customer and customise builders never define it, and
+   * nothing they do reads it.
+   */
+  if (MODE === 'studio') {
+    const HOOK_WAIT_MS = 180000;
+    const fire = (el, type) => el.dispatchEvent(new Event(type, { bubbles: true }));
+    const panelOf = (id) => {
+      if (!T || !T.panels.some((p) => p.id === id)) throw new Error(`No panel "${id}" on template ${TK}`);
+      return id;
+    };
+    const given = (v) => (v === undefined || v === null || v === '' ? null : Number(v));
+    const HEX = /^#[0-9a-f]{6}$/i;
+
+    window.__cscStudio = Object.freeze({
+      /** Switch template by pressing the switch's own button. */
+      template(key) {
+        const b = [...sw.children].find((x) => x.dataset.k === key);
+        if (!b) {
+          throw new Error(`Template "${key}" is not offered on this page `
+            + `(it offers ${[...sw.children].map((x) => x.dataset.k).join(', ')})`);
+        }
+        b.click();
+        return TK;
+      },
+
+      /**
+       * Fill a panel exactly as a drop does -- place() -- and resolve once the
+       * upload has landed and the panel holds the image. place() is what makes
+       * the cut-out guess (>1% transparent), applies the clip and starts the
+       * chunked studio upload, so none of that is repeated here.
+       */
+      placeFile(panelId, file) {
+        panelOf(panelId);
+        return new Promise((resolve, reject) => {
+          const started = Date.now();
+          place(panelId, file);
+          const tick = () => {
+            const s = state.get(panelId);
+            if (s && s.file === file) {
+              if (s.uploadState === UPLOADED && s.key) {
+                return resolve({
+                  panelId, name: s.name, natW: s.natW, natH: s.natH, variant: variantOf(s), key: s.key,
+                });
+              }
+              if (s.uploadState === FAILED) return reject(new Error(s.uploadError || 'Upload failed'));
+            }
+            if (Date.now() - started > HOOK_WAIT_MS) {
+              return reject(new Error(`${panelId}: the image did not decode and upload within ${HOOK_WAIT_MS / 1000}s`));
+            }
+            return setTimeout(tick, 100);
+          };
+          tick();
+        });
+      },
+
+      /**
+       * Default placement for a cut-out on the Classic cover, or the operator's
+       * own numbers. opts.zoom / offsetX / offsetY each win over the fit where
+       * given; with a zoom alone the offsets are fitted for that zoom. layout()
+       * clamps the result exactly as it clamps a drag.
+       */
+      fitSubject(panelId, opts = {}) {
+        panelOf(panelId);
+        const s = state.get(panelId), n = nodes[panelId];
+        if (!s || s.demo) throw new Error(`${panelId} holds no artwork to fit`);
+        const zoomIn = given(opts.zoom), oxIn = given(opts.offsetX), oyIn = given(opts.offsetY);
+        let fit = null, bounds = null;
+        if (bleeds(panelId)) {
+          /* Measured on a copy no more than 1200px on its long side: plenty
+             for a box, and a 5000px cut-out read whole is 100 MB of pixels. */
+          const el = s.el, k = Math.max(1, Math.max(el.naturalWidth, el.naturalHeight) / 1200);
+          const w = Math.max(1, Math.round(el.naturalWidth / k)), h = Math.max(1, Math.round(el.naturalHeight / k));
+          const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+          const g = cv.getContext('2d', { willReadFrequently: true });
+          g.drawImage(el, 0, 0, w, h);
+          bounds = scaleBounds(alphaBounds(g.getImageData(0, 0, w, h).data, w, h), s.natW / w, s.natH / h);
+          if (bounds) {
+            fit = fitCutout({
+              natW: s.natW, natH: s.natH, panel: n.panel, bounds, zoom: zoomIn, maxZoom: maxZoomFor(panelId),
+            });
+          }
+        }
+        if (!fit && (zoomIn === null || oxIn === null || oyIn === null)) {
+          throw new Error(`${panelId}: the automatic fit is for a cut-out on the Classic cover — `
+            + 'give zoom, offsetX and offsetY instead');
+        }
+        s.zoom = Math.max(1, Math.min(maxZoomFor(panelId), zoomIn ?? fit.zoom));
+        s.ox = oxIn ?? fit.ox;
+        s.oy = oyIn ?? fit.oy;
+        layout(panelId);
+        if (selected === panelId) syncPanel();
+        refresh();
+        return {
+          zoom: s.zoom, offsetX: s.ox, offsetY: s.oy, bounds, fit,
+          panel: panelRectOf(panelId), image: imageRect(panelId),
+        };
+      },
+
+      /** Type into each field's own textarea. An empty string empties it. */
+      setText(values) {
+        const entries = Object.entries(values || {});
+        const absent = entries.map(([id]) => id).filter((id) => !$(`tx-${id}`));
+        if (absent.length) throw new Error(`No editable text field ${absent.join(', ')} on ${TK}`);
+        for (const [id, value] of entries) {
+          const inp = $(`tx-${id}`);
+          inp.value = String(value ?? '');
+          fire(inp, 'input');
+        }
+        return Object.fromEntries(T.text.map((f) => [f.id, f.value]));
+      },
+
+      /** Press "Take colours from photo". */
+      sampleColours() {
+        const before = artColours.join();
+        $('sampleArt').click();
+        return { colours: artColours.slice(), changed: artColours.join() !== before };
+      },
+
+      /**
+       * A burst colour. On a solid-colour template that is setBg(). On the
+       * Classic cover the burst is the border's two regions (Left, Right), so a
+       * hex -- or a [left, right] pair -- goes through those two pickers.
+       */
+      setBg(hex) {
+        const pair = Array.isArray(hex) ? hex : [hex, hex];
+        if (!pair.every((h) => HEX.test(String(h)))) throw new Error(`Not a #rrggbb colour: ${pair.join(' / ')}`);
+        if (T.bg && T.bg.type === 'colour') { setBg(pair[0]); return { colour: bg }; }
+        const pickers = [...(($('artColours') || root).querySelectorAll('input[type="color"]'))];
+        if (!(T.bg && T.bg.tintable) || pickers.length < 3) throw new Error(`Template ${TK} has no burst colour to set`);
+        [[1, pair[0]], [2, pair[1]]].forEach(([i, h]) => { pickers[i].value = h; fire(pickers[i], 'input'); });
+        return { colours: artColours.slice() };
+      },
+
+      /** What Save as product and Replace artwork send. */
+      exportDesign() {
+        return { svg: exportSVG(), recipe: recipe() };
+      },
+    });
+  }
 
   return { MODE };
 }

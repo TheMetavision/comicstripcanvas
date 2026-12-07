@@ -1,0 +1,449 @@
+/**
+ * compose.mjs, and the studio hook it drives.
+ *
+ *   npm run build && node tools/builder/compose-tests.mjs
+ *
+ *   1-6  the sheet: CSV, apostrophes, the artwork cell, field mapping, burst
+ *        colour, overrides, which rows run, resume, the studio-save request,
+ *        waiting for the render -- no browser
+ *   7    the placement arithmetic (src/scripts/subject-fit.js)
+ *   8    the hook exists in studio mode and nowhere else (built bundle, Chromium)
+ *   9    one fixture design built through the hook gives the SAME recipe as the
+ *        same inputs driven through the ordinary controls: a drop on the panel,
+ *        typing in each field, "Take colours from photo", the zoom slider
+ *   10   --save refuses unapproved rows, and --save --dry-run sends nothing
+ *
+ * Nothing here touches the network beyond 127.0.0.1. Fixtures are drawn at
+ * run time into a temp folder.
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+import {
+  cleanCell, parseCsv, readSheet, parseArtworkCell, resolveArt, FIELD_MAP, textFieldsFor, parseBurst,
+  parseOverrides, planRows, previouslyReplaced, readRunLogs, saveFields, postSave, renderLanded,
+  renderMarks, waitForRender, reasonFrom, uploadKeys, dryRunReport,
+} from './compose-lib.mjs';
+import {
+  REPO, DIST, startServer, launch, openStudio, main, checkBuild,
+} from './compose.mjs';
+import {
+  COVER_SUBJECT_FIT, alphaBounds, scaleBounds, fitCutout,
+} from '../../src/scripts/subject-fit.js';
+import { coverPaletteList } from '../../src/scripts/cover-border.js';
+
+const require = createRequire(path.join(REPO, 'package.json'));
+const sharp = require('sharp');
+
+let pass = 0, fail = 0;
+const say = console.log.bind(console);
+const ok = (c, l, e = '') => {
+  if (c) { pass++; say(`  PASS  ${l}${e !== '' ? ' — ' + e : ''}`); }
+  else { fail++; say(`  FAIL  ${l}${e !== '' ? ' — ' + e : ''}`); }
+};
+const throws = (fn, re) => { try { fn(); return false; } catch (e) { return re ? re.test(e.message) : true; } };
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'compose-tests-'));
+
+/* ───────────────────────────────────────────── 1. CSV */
+say('\n1. CSV');
+{
+  const csv = '﻿Cover,Caption 1,Issue date\r\n'
+    + 'Che,"We cannot be sure, unless we are willing.",\'9 OCT 1967\r\n'
+    + 'Audrey,"Nothing is impossible, the word itself says \'I\'m possible\'!",\'20 JAN 1993\n'
+    + 'Quoted,"She said ""hi"", twice","line one\nline two"\n';
+  const rows = parseCsv(csv);
+  ok(rows.length === 4, 'four rows, BOM dropped, CRLF and LF both end a row', rows.length);
+  ok(rows[0][0] === 'Cover', 'the BOM is not part of the first header', JSON.stringify(rows[0][0]));
+  ok(rows[1][1] === 'We cannot be sure, unless we are willing.', 'a comma inside quotes stays in the caption');
+  ok(rows[2][1] === "Nothing is impossible, the word itself says 'I'm possible'!", 'apostrophes inside a caption are untouched');
+  ok(rows[3][1] === 'She said "hi", twice', 'a doubled quote is one quote', rows[3][1]);
+  ok(rows[3][2] === 'line one\nline two', 'a line break inside quotes stays in the cell');
+  ok(cleanCell("'9 OCT 1967") === '9 OCT 1967', 'one leading apostrophe goes');
+  ok(cleanCell("''31") === "'31", 'only ONE leading apostrophe goes');
+  ok(cleanCell("Sexy' doesn't") === "Sexy' doesn't", 'an apostrophe that does not lead is kept');
+  ok(throws(() => parseCsv('a,"b\n')), 'a CSV that ends inside quotes is refused');
+
+  const head = 'Cover,Status,Approved,Caption 1,Caption 2,Issue date,Notes / to check,Artwork in folder,Title,'
+    + 'Masthead,Issue no.,Page count,Launch,Price,Burst colour,Slug,Product ID';
+  const sheet = readSheet(`${head}\nDel Boy,Art ready,FALSE,"This time, next year",— Del Boy,'8 SEP 1981,,`
+    + `styled-art (9).jpg + cutout-art (18).png,KA-POW!,EXCLUSIVE,'31,PAGE SPECIAL,LAUNCH,'4.99,auto,del-boy,PJ41\n`);
+  ok(sheet.length === 1 && sheet[0]['Issue date'] === '8 SEP 1981' && sheet[0]['Issue no.'] === '31'
+    && sheet[0].Price === '4.99', 'readSheet cleans every cell', JSON.stringify([sheet[0]['Issue date'], sheet[0]['Issue no.'], sheet[0].Price]));
+  ok(sheet[0]['Caption 1'] === 'This time, next year', 'and keeps the comma in the caption');
+  ok(throws(() => readSheet('Cover,Status\nx,y\n'), /no columns?/), 'a sheet missing columns is refused, naming them');
+}
+
+/* ───────────────────────────────────────────── 2. the artwork cell */
+say('\n2. "Artwork in folder"');
+{
+  const cases = [
+    ['styled-art (7).jpg + cutout-art (14).png', ['styled-art (7).jpg', 'cutout-art (14).png'], 'cutout-art (14).png'],
+    ['scarface.png + scarface-cutout.png', ['scarface.png', 'scarface-cutout.png'], 'scarface-cutout.png'],
+    ['cutout-art (10).png (cutout only)', ['cutout-art (10).png'], 'cutout-art (10).png'],
+    ['audrey-hepburn.png + audrey-hepburn-cutout.png', ['audrey-hepburn.png', 'audrey-hepburn-cutout.png'], 'audrey-hepburn-cutout.png'],
+  ];
+  for (const [cell, files, cutout] of cases) {
+    const p = parseArtworkCell(cell);
+    ok(JSON.stringify(p.files) === JSON.stringify(files) && p.cutout === cutout && !p.problem,
+      `"${cell}"`, `${p.files.join(' | ')} → ${p.cutout}`);
+  }
+  const photo = parseArtworkCell('Photo 15-10-2019, 20 37 00.jpg (1200×1200)');
+  ok(photo.files[0] === 'Photo 15-10-2019, 20 37 00.jpg' && !photo.cutout && /no cutout/.test(photo.problem),
+    'a photo with a size note: the name is read, and the missing cutout is the problem', photo.problem);
+  ok(/no artwork file/.test(parseArtworkCell('none in folder').problem), '"none in folder" names no file');
+  ok(/no artwork file/.test(parseArtworkCell('already refreshed').problem), '"already refreshed" names no file');
+  ok(/more than one cutout/.test(parseArtworkCell('a-cutout.png + b-cutout.png').problem), 'two cutouts is ambiguous, not a pick');
+  ok(/no cutout/.test(parseArtworkCell('1065409-mike-tyson-wallpaper-2048x3041-cell-phone.jpg').problem),
+    'a single photo with no size note still has no cutout');
+
+  const root = path.join(TMP, 'art');
+  fs.mkdirSync(path.join(root, 'Scarface'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'Scarface', 'scarface-cutout.png'), 'x');
+  fs.writeFileSync(path.join(root, 'Scarface', 'scarface-original.png'), 'x');
+  const row = { Cover: 'Scarface', 'Artwork in folder': 'scarface.png + scarface-cutout.png' };
+  ok(throws(() => resolveArt(row, root), /not found.*scarface\.png/), 'a named file that is missing fails the row, naming it');
+  fs.writeFileSync(path.join(root, 'Scarface', 'scarface.png'), 'x');
+  const got = resolveArt(row, root);
+  ok(got.cutoutPath === path.join(root, 'Scarface', 'scarface-cutout.png'), 'with both present the cutout is used', path.basename(got.cutoutPath));
+  ok(throws(() => resolveArt({ Cover: 'Scarface', 'Artwork in folder': 'scarface-cutout2.png' }, root), /not found/),
+    'never guesses a neighbouring file (scarface-original.png is right there)');
+}
+
+/* ───────────────────────────────────────────── 3. field mapping */
+say('\n3. fields, burst colour, overrides');
+{
+  const row = {
+    'Caption 1': 'Cap one', 'Caption 2': '', 'Issue date': '8 SEP 1981', 'Issue no.': '31', Title: 'KA-POW!',
+    Masthead: 'EXCLUSIVE', 'Page count': 'PAGE SPECIAL', Launch: 'LAUNCH', Price: '4.99',
+  };
+  const f = textFieldsFor(row);
+  const want = { 'caption-1': 'Cap one', 'caption-2': '', 'issue-date': '8 SEP 1981', 'issue-number': '31',
+    title: 'KA-POW!', masthead: 'EXCLUSIVE', 'page-count': 'PAGE SPECIAL', launch: 'LAUNCH', price: '4.99' };
+  ok(JSON.stringify(f) === JSON.stringify(want), 'every column maps to its text id', Object.keys(f).join(','));
+  ok(f['caption-2'] === '', 'an empty cell is empty text, not the template default');
+  ok(!('publisher' in f) && !FIELD_MAP.some(([, id]) => id === 'publisher'), 'publisher is never touched');
+  ok(parseBurst('auto').mode === 'auto' && parseBurst('AUTO').mode === 'auto', '"auto" takes colours from the photo');
+  ok(JSON.stringify(parseBurst('#AABBCC').value) === '["#aabbcc","#aabbcc"]', 'one hex sets both burst regions');
+  ok(JSON.stringify(parseBurst('aabbcc / #112233').value) === '["#aabbcc","#112233"]', 'two hexes set left and right');
+  ok(parseBurst('').mode === 'default', 'empty leaves the template colours');
+  ok(throws(() => parseBurst('red')), 'anything else is refused');
+  ok(JSON.stringify(parseOverrides({ Zoom: '1.3', OffsetX: '-40', OffsetY: '' })) === '{"zoom":1.3,"offsetX":-40}',
+    'Zoom / OffsetX / OffsetY are read where present');
+  ok(throws(() => parseOverrides({ Zoom: 'big' })), 'a non-number override is refused');
+}
+
+/* ───────────────────────────────────────────── 4. which rows run */
+say('\n4. which rows run');
+{
+  const rows = [
+    { Slug: 'a', Status: 'Art ready', Approved: 'TRUE' },
+    { Slug: 'b', Status: 'Art ready', Approved: 'FALSE' },
+    { Slug: 'c', Status: 'Done (studio)', Approved: 'TRUE' },
+    { Slug: 'd', Status: 'Art ready', Approved: 'true' },
+  ];
+  const preview = planRows(rows).plan;
+  ok(preview.filter((p) => p.run).map((p) => p.slug).join() === 'a,b,d', 'preview runs unapproved rows too, never Done (studio)');
+  const save = planRows(rows, { save: true }).plan;
+  ok(save.filter((p) => p.run).map((p) => p.slug).join() === 'a,d', '--save runs only Approved = TRUE');
+  ok(/not approved/.test(save.find((p) => p.slug === 'b').skip), 'and says why it skipped the other');
+  ok(/Done \(studio\)/.test(save.find((p) => p.slug === 'c').skip), 'Done (studio) is always skipped, approved or not');
+  const resumed = planRows(rows, { save: true, replaced: new Set(['a']) }).plan;
+  ok(!resumed.find((p) => p.slug === 'a').run && /already replaced/.test(resumed.find((p) => p.slug === 'a').skip),
+    'a row an earlier run replaced is skipped');
+  ok(planRows(rows, { save: true, force: true, replaced: new Set(['a']) }).plan.find((p) => p.slug === 'a').run, 'unless --force');
+  const only = planRows(rows, { only: 'b,zz' });
+  ok(only.plan.map((p) => p.slug).join() === 'b' && only.missing.join() === 'zz', '--only keeps named slugs and reports unknown ones');
+
+  const runs = path.join(TMP, 'runs');
+  for (const [dir, log] of [
+    ['r1', { tool: 'compose', mode: 'save', rows: [{ slug: 'a', result: 'ok', replaced: true }, { slug: 'x', result: 'failed' }] }],
+    ['r2', { tool: 'compose', mode: 'preview', rows: [{ slug: 'p', result: 'ok' }] }],
+    ['r3', { tool: 'compose', mode: 'save', rows: [{ slug: 'y', result: 'ok' }] }],
+  ]) {
+    fs.mkdirSync(path.join(runs, dir, '_runs'), { recursive: true });
+    fs.writeFileSync(path.join(runs, dir, '_runs', 'x.json'), JSON.stringify(log));
+  }
+  const done = previouslyReplaced(readRunLogs([runs]));
+  ok(done.has('a') && !done.has('x') && !done.has('p') && !done.has('y'),
+    'replaced = a save run, ok AND rendered; not a failure, a preview, or a post without its render', [...done].join(','));
+}
+
+/* ───────────────────────────────────────────── 5. studio-save */
+say('\n5. the studio-save request');
+{
+  const recipe = { template: 'cover', svg: '<svg/>', panels: [{ id: 'art', rawKey: 'studio/up-' + 'a'.repeat(32) + '/art.png' }], text: [] };
+  const fields = saveFields({ productId: 'P1', svg: '<svg x/>', recipe });
+  ok(fields.map(([k]) => k).join() === 'productId,style,sceneSvg,recipe,upload:art',
+    'the same fields as replaceArtwork(), in its order', fields.map(([k]) => k).join());
+  ok(fields[1][1] === 'classic', 'style is classic');
+  ok(!('svg' in JSON.parse(fields[3][1])), 'the recipe goes without its svg');
+  ok(throws(() => uploadKeys({ panels: [{ id: 'art', rawKey: null }] })), 'a panel with no uploaded key refuses to build a save');
+
+  const reply = (status, body) => ({ status, ok: status < 300, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
+  let sent = null;
+  const good = await postSave({ site: 'https://s', secret: 'S', productId: 'P1', svg: '<svg/>', recipe,
+    fetchImpl: async (url, init) => { sent = { url, init }; return reply(200, { ok: true, id: 'P1', wrote: 'w' }); } });
+  ok(good.ok && sent.url === 'https://s/api/studio-save' && sent.init.headers['X-CSC-Internal-Secret'] === 'S'
+    && sent.init.body instanceof FormData, 'posts multipart to /api/studio-save with the secret header');
+  const err = async (status, body) => { try { await postSave({ site: 'x', secret: 'S', productId: 'P', svg: '', recipe, fetchImpl: async () => reply(status, body) }); return ''; } catch (e) { return e.message; } };
+  ok(/secret was not accepted/.test(await err(401, { error: 'Not authorised' })), '401 is the secret');
+  ok((await err(404, { error: 'No product with id P' })) === 'No product with id P', "the server's own reason is passed on");
+  ok(/HTTP 413/.test(await err(413, '')), 'a bodiless 413 is named');
+  ok(/HTTP 502: +oops/.test(await err(502, '<h1>oops</h1>')), 'otherwise the status and the body, tags stripped');
+  ok(/Could not replace/.test(await err(200, { ok: false })), 'a 200 without ok is still a failure');
+  ok(reasonFrom({ status: 500 }, {}, '', 'F') === 'F (HTTP 500)', 'reasonFrom matches the page’s wording');
+}
+
+/* ───────────────────────────────────────────── 6. the render */
+say('\n6. waiting for the render');
+{
+  const before = renderMarks({ artworkHistory: [{ _key: 'h1', sceneId: 'P' }], images: [{ _key: 'listing', asset: { _ref: 'L1' } }], printFile: { asset: { _ref: 'F1' } } });
+  const half = { artworkHistory: [{ _key: 'h2', sceneId: 'P' }, { _key: 'h1' }], images: [{ _key: 'listing', asset: { _ref: 'L1' } }], printFile: { asset: { _ref: 'F1' } } };
+  const full = { ...half, images: [{ _key: 'listing', asset: { _ref: 'L2' } }], printFile: { asset: { _ref: 'F2' } } };
+  const h = renderLanded(before, half, 'P');
+  ok(h.history && !h.listing && !h.printFile && !h.done, 'a new history entry alone is not a landed render');
+  ok(renderLanded(before, full, 'P').done, 'history, listing and printFile all moved: landed');
+  ok(!renderLanded(before, { ...full, artworkHistory: [{ _key: 'h2', sceneId: 'OTHER' }] }, 'P').history,
+    'a history entry for another scene does not count');
+  let t = 0, n = 0;
+  const docs = [half, half, full];
+  const landed = await waitForRender({ getDraft: async () => docs[Math.min(n++, 2)], before, sceneId: 'P',
+    sleep: async (ms) => { t += ms; }, now: () => t, intervalMs: 10000 });
+  ok(landed.done && landed.checks === 3 && landed.waitedMs === 20000, 'polls until it lands', `${landed.checks} checks, ${landed.waitedMs} ms`);
+  t = 0;
+  const never = await waitForRender({ getDraft: async () => half, before, sceneId: 'P',
+    sleep: async (ms) => { t += ms; }, now: () => t, intervalMs: 10000, timeoutMs: 360000 });
+  ok(!never.done && never.waitedMs === 360000 && never.checks === 37, 'gives up at six minutes (a check at 0 s and every 10 s to 360 s)', `${never.checks} checks`);
+}
+
+/* ───────────────────────────────────────────── 7. placement arithmetic */
+say('\n7. default placement');
+{
+  /* A subject 600 wide x 1200 tall in a 1000 x 1500 image, head at the top. */
+  const W = 1000, H = 1500, data = new Uint8ClampedArray(W * H * 4);
+  for (let y = 200; y < H; y++) for (let x = 200; x < 800; x++) data[(y * W + x) * 4 + 3] = 255;
+  data[(10 * W + 10) * 4 + 3] = 255;   // one stray speck far above the subject
+  const b = alphaBounds(data, W, H);
+  ok(b.y0 === 200 && b.y1 === H - 1 && b.x0 === 200 && b.x1 === 799, 'a stray speck does not move the box', JSON.stringify(b));
+  ok(Math.abs(b.headCx - 499.5) < 0.01, 'head centre is the middle of the top band', b.headCx);
+  const s = scaleBounds({ x0: 10, y0: 20, x1: 49, y1: 99, headCx: 30 }, 2);
+  ok(s.x0 === 20 && s.y0 === 40 && s.x1 === 99 && s.y1 === 199, 'bounds scale back to full size, inclusively', JSON.stringify(s));
+  const panel = { x: 397, y: 378, width: 3411, height: 5000 };
+  const fit = fitCutout({ natW: W, natH: H, panel, bounds: b });
+  ok(Math.abs(fit.achieved.top - COVER_SUBJECT_FIT.top) <= 2 && Math.abs(fit.achieved.headCx - COVER_SUBJECT_FIT.headCx) <= 2,
+    'the subject’s top and head land on the targets', `top ${fit.achieved.top.toFixed(1)}, head ${fit.achieved.headCx.toFixed(1)}`);
+  ok(Math.abs(fit.achieved.bottom - COVER_SUBJECT_FIT.bottom) <= 3, 'and its bottom bleeds off the page by the measured amount', fit.achieved.bottom.toFixed(1));
+  ok(Number.isInteger(fit.ox) && Number.isInteger(fit.oy) && fit.zoom === +fit.zoom.toFixed(4), 'numbers are recipe-shaped (integers, 4 dp)');
+
+  /* Bobby Moore, from his retained scene: his own numbers come back. */
+  const bobby = fitCutout({ natW: 3392, natH: 5056, panel, bounds: { y0: 188, y1: 5055, headCx: 1815 } });
+  ok(Math.abs(bobby.zoom - 1.14) < 0.01, 'Bobby Moore’s measured box gives back his hand-set zoom (1.14)', bobby.zoom);
+  ok(Math.abs(bobby.oy - 97) <= 4, 'and his vertical offset (97)', bobby.oy);
+  const fixed = fitCutout({ natW: W, natH: H, panel, bounds: b, zoom: 2 });
+  ok(fixed.zoom === 2 && Math.abs(fixed.achieved.top - COVER_SUBJECT_FIT.top) <= 2, 'a fixed zoom still places the top', fixed.achieved.top.toFixed(1));
+  /* An image exactly the art window's shape at zoom 1 cannot pan at all, so a
+     subject whose head is at the image's top edge stays at the window's top. */
+  const tight = fitCutout({ natW: 3411, natH: 5000, panel, bounds: { x0: 0, y0: 0, x1: 3410, y1: 4999, headCx: 1705 }, zoom: 1 });
+  ok(tight.clamped.y && tight.oy === 0 && Math.round(tight.achieved.top) === 378, 'when the pan clamp bites it says so, and stops at the edge',
+    `${JSON.stringify(tight.clamped)} top ${tight.achieved.top}`);
+}
+
+/* ───────────────────────────────────────────── browser sections */
+let buildOk = true;
+try { checkBuild(); } catch (e) { buildOk = false; say(`\n  (browser sections skipped: ${e.message})`); fail++; }
+
+/** A cut-out fixture: transparent, with a figure that reaches the bottom. */
+async function fixturePng(file) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1350">
+    <ellipse cx="470" cy="330" rx="150" ry="180" fill="#e8b48a"/>
+    <path d="M150 1350 L230 620 Q470 470 710 620 L790 1350 Z" fill="#2b6cb0"/>
+    <rect x="380" y="700" width="180" height="120" fill="#f6e05e"/></svg>`;
+  await sharp(Buffer.from(svg)).png().toFile(file);
+}
+
+if (buildOk) {
+  const server = await startServer({ mode: 'stub' });
+  const browser = await launch();
+  try {
+    /* ─────────────────────────────── 8. present in studio only */
+    say('\n8. the hook, by mode');
+    {
+      const studio = await openStudio(browser, server.origin);
+      const members = await studio.page.evaluate(() => Object.keys(window.__cscStudio || {}).sort().join(','));
+      ok(members === 'exportDesign,fitSubject,placeFile,sampleColours,setBg,setText,template',
+        'studio mode exposes the hook', members);
+      ok(await studio.page.evaluate(() => Object.isFrozen(window.__cscStudio)), 'and it is frozen');
+      await studio.context.close();
+
+      const absent = async (at) => {
+        const ctx = await browser.newContext();
+        const page = await ctx.newPage();
+        await page.goto(server.origin + at, { waitUntil: 'load' });
+        await page.waitForFunction(() => !!document.getElementById('csc-builder-root'));
+        await page.waitForTimeout(1500);
+        const r = await page.evaluate(() => ({
+          mode: document.getElementById('csc-builder-root').dataset.mode,
+          hook: typeof window.__cscStudio,
+        }));
+        await ctx.close();
+        return r;
+      };
+      const cust = await absent('/store/personalised-book-covers/');
+      ok(cust.mode === 'customer' || cust.mode === undefined, 'the customer page mounts the customer builder', String(cust.mode));
+      ok(cust.hook === 'undefined', 'and has no hook', cust.hook);
+      const store = path.join(DIST, 'store');
+      const customise = fs.readdirSync(store).find((s) => fs.existsSync(path.join(store, s, 'customise', 'index.html')));
+      const cus = await absent(`/store/${customise}/customise/?style=classic`);
+      ok(cus.mode === 'customise', `a customise page (${customise}) mounts the customise builder`, cus.mode);
+      ok(cus.hook === 'undefined', 'and has no hook', cus.hook);
+    }
+
+    /* ─────────────────────────────── 9. hook == controls */
+    say('\n9. the hook gives the same recipe as the controls');
+    {
+      const art = path.join(TMP, 'fixture-cutout.png');
+      await fixturePng(art);
+      const fields = { 'caption-1': 'This time next year, we\'ll be millionaires!', 'caption-2': '— Del Boy',
+        'issue-date': '8 SEP 1981', 'issue-number': '31', title: 'KA-POW!', masthead: 'EXCLUSIVE COLLECTORS EDITION',
+        'page-count': 'PAGE SPECIAL', launch: '', price: '4.99' };
+      const ZOOM = 1.25;
+
+      /* The controls. */
+      const ui = await openStudio(browser, server.origin, { path: '/admin/studio/?t=cover&dev' });
+      await ui.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.origin });
+      const url = server.offer(art);
+      const before = server.stored.size;
+      await ui.page.evaluate(async (u) => {
+        const blob = await (await fetch(u)).blob();
+        const dt = new DataTransfer();
+        dt.items.add(new File([blob], 'fixture-cutout.png', { type: 'image/png' }));
+        const hit = document.querySelector('#csc-builder-root svg .hit');
+        hit.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      }, url);
+      const t0 = Date.now();
+      while (server.stored.size === before && Date.now() - t0 < 30000) await new Promise((r) => setTimeout(r, 100));
+      await ui.page.waitForFunction(() => document.querySelector('image[data-panel="art"]')?.getAttribute('opacity') === '1');
+      for (const [id, v] of Object.entries(fields)) await ui.page.fill(`#tx-${id}`, v, { force: true });
+      await ui.page.$eval('#sampleArt', (el) => el.click());
+      await ui.page.$eval('#zoom', (el, z) => { el.value = String(z); el.dispatchEvent(new Event('input', { bubbles: true })); }, ZOOM);
+      await ui.page.$eval('#copy', (el) => { el.hidden = false; el.click(); });
+      await ui.page.waitForTimeout(300);
+      const viaControls = JSON.parse(await ui.page.evaluate(() => navigator.clipboard.readText()));
+      await ui.context.close();
+
+      /* The hook, on a fresh page. */
+      const hk = await openStudio(browser, server.origin);
+      const viaHook = await hk.page.evaluate(async ({ u, fields, z }) => {
+        const H = window.__cscStudio;
+        H.template('cover');
+        const blob = await (await fetch(u)).blob();
+        const placed = await H.placeFile('art', new File([blob], 'fixture-cutout.png', { type: 'image/png' }));
+        H.fitSubject('art', { zoom: z, offsetX: 0, offsetY: 0 });
+        H.setText(fields);
+        H.sampleColours();
+        return { placed, recipe: H.exportDesign().recipe };
+      }, { u: server.offer(art), fields, z: ZOOM });
+      await hk.context.close();
+
+      ok(viaHook.placed.variant === 'cutout', 'the drop path took the fixture as a cut-out', viaHook.placed.variant);
+      ok(server.stored.has(viaHook.recipe.panels[0].rawKey), 'placeFile resolved after the (stub) upload, with its key',
+        viaHook.recipe.panels[0].rawKey);
+      const strip = (r) => JSON.stringify({ ...r, panels: r.panels.map((p) => ({ ...p, rawKey: p.rawKey ? '<key>' : null })) });
+      const a = strip(viaControls), b = strip(viaHook.recipe);
+      ok(a === b, 'recipe via the hook === recipe via the controls (upload key aside)',
+        a === b ? `${a.length} chars, svg included` : firstDiff(a, b));
+      ok(viaHook.recipe.text.find((t) => t.id === 'launch').value === '', 'an empty cell empties the field');
+      ok(viaHook.recipe.text.find((t) => t.id === 'publisher').value === viaControls.text.find((t) => t.id === 'publisher').value,
+        'publisher is left as the template has it');
+      ok(viaHook.recipe.background.artColours.join() !== coverPaletteList().join(), 'colours were taken from the cut-out',
+        viaHook.recipe.background.artColours.join(' '));
+
+      /* The automatic fit, through the page. */
+      const auto = await openStudio(browser, server.origin);
+      const fitted = await auto.page.evaluate(async (u) => {
+        const H = window.__cscStudio;
+        const blob = await (await fetch(u)).blob();
+        await H.placeFile('art', new File([blob], 'fixture-cutout.png', { type: 'image/png' }));
+        return H.fitSubject('art');
+      }, server.offer(art));
+      await auto.context.close();
+      ok(Math.abs(fitted.fit.achieved.top - COVER_SUBJECT_FIT.top) < 12 && fitted.fit.achieved.bottom > 5800,
+        'fitSubject() with no numbers puts the head at the target and bleeds the bottom',
+        `zoom ${fitted.zoom}, top ${fitted.fit.achieved.top.toFixed(0)}, bottom ${fitted.fit.achieved.bottom.toFixed(0)}`);
+      ok(fitted.zoom === fitted.fit.zoom && fitted.offsetY === fitted.fit.oy, 'layout() kept the fitted numbers (no clamp)');
+    }
+
+    /* ─────────────────────────────── 10. save guards */
+    say('\n10. --save refuses unapproved rows; --dry-run sends nothing');
+    {
+      const artRoot = path.join(TMP, 'covers');
+      fs.mkdirSync(path.join(artRoot, 'Fixture One'), { recursive: true });
+      fs.mkdirSync(path.join(artRoot, 'Fixture Two'), { recursive: true });
+      await fixturePng(path.join(artRoot, 'Fixture One', 'one-cutout.png'));
+      await fixturePng(path.join(artRoot, 'Fixture Two', 'two-cutout.png'));
+      const head = 'Cover,Status,Approved,Caption 1,Caption 2,Issue date,Notes / to check,Artwork in folder,Title,'
+        + 'Masthead,Issue no.,Page count,Launch,Price,Burst colour,Slug,Product ID';
+      const csv = path.join(TMP, 'sheet.csv');
+      fs.writeFileSync(csv, [head,
+        'Fixture One,Art ready,TRUE,"Hello, world",— Me,\'1 JAN 2000,,one-cutout.png (cutout only),KA-POW!,EXCLUSIVE,\'7,PAGE SPECIAL,LAUNCH,\'4.99,auto,fixture-one,PRODUCT1',
+        'Fixture Two,Art ready,FALSE,Nope,,,,two-cutout.png,KA-POW!,EXCLUSIVE,8,PAGE SPECIAL,LAUNCH,4.99,#336699,fixture-two,PRODUCT2',
+      ].join('\n'));
+
+      /* Every fetch the Node side makes, outside 127.0.0.1, is a send. */
+      const realFetch = globalThis.fetch;
+      const outside = [];
+      globalThis.fetch = (u, init) => {
+        const s = String(u && u.url ? u.url : u);
+        if (!/^http:\/\/127\.0\.0\.1:/.test(s)) { outside.push(`${(init && init.method) || 'GET'} ${s}`); throw new Error('network is off in this test'); }
+        return realFetch(u, init);
+      };
+      const spy = [];
+      const fetchImpl = async (...a) => { spy.push(String(a[0])); throw new Error('nothing may be sent'); };
+      const quiet = () => {};
+      try {
+        const dry = await main(['--csv', csv, '--art-root', artRoot, '--out', path.join(TMP, 'out-dry', 'run1'),
+          '--save', '--dry-run'], { log: quiet, fetchImpl });
+        const one = dry.rows.find((r) => r.slug === 'fixture-one'), two = dry.rows.find((r) => r.slug === 'fixture-two');
+        ok(one.result === 'ok' && one.wouldSend && one.wouldSend.productId === 'PRODUCT1', 'dry run: the approved row is built and reported',
+          one.result === 'ok' ? `upload ${one.wouldSend.uploads[0].bytes} bytes, title "${one.wouldSend.title}"` : one.detail);
+        ok(one.wouldSend.text['issue-date'] === '1 JAN 2000' && one.wouldSend.text['caption-1'] === 'Hello, world',
+          'with the recipe text fields as they would go', JSON.stringify(one.wouldSend.text['caption-1']));
+        ok(two.result === 'skipped' && /not approved/.test(two.detail), 'dry run: the unapproved row is refused', two.detail);
+        ok(spy.length === 0 && outside.length === 0, 'dry run: nothing sent', `${spy.length + outside.length} request(s)`);
+        ok(dry.apiCalls.every((c) => c.url === '/api/studio-upload'), 'the page only ever reached the local upload stub',
+          [...new Set(dry.apiCalls.map((c) => c.url))].join(','));
+        ok(fs.existsSync(path.join(TMP, 'out-dry', 'run1', 'fixture-one.png'))
+          && fs.existsSync(path.join(TMP, 'out-dry', 'run1', 'contact-sheet.jpg')), 'and still writes the preview and the contact sheet');
+
+        /* A live --save over a sheet with nothing approved runs nothing. */
+        const unapproved = path.join(TMP, 'sheet-unapproved.csv');
+        fs.writeFileSync(unapproved, fs.readFileSync(csv, 'utf8').replace(',TRUE,', ',FALSE,'));
+        process.env.CSC_INTERNAL_SECRET = process.env.CSC_INTERNAL_SECRET || 'test-only';
+        const sanity = { getDocument: async () => { spy.push('sanity'); return null; } };
+        const live = await main(['--csv', unapproved, '--art-root', artRoot, '--out', path.join(TMP, 'out-live', 'run1'),
+          '--save'], { log: quiet, fetchImpl, sanity });
+        ok(live.rows.every((r) => r.result === 'skipped' && /not approved/.test(r.detail)), '--save: every unapproved row is refused',
+          live.rows.map((r) => `${r.slug}:${r.result}`).join(' '));
+        ok(spy.length === 0 && outside.length === 0 && live.apiCalls.length === 0, '--save: and nothing was sent or read',
+          `${spy.length + outside.length + live.apiCalls.length}`);
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    }
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+}
+
+function firstDiff(a, b) {
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return `differ at ${i}: …${a.slice(Math.max(0, i - 60), i + 60)}… vs …${b.slice(Math.max(0, i - 60), i + 60)}…`;
+}
+
+try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* tmp */ }
+say(`\n${pass} passed, ${fail} failed.`);
+process.exit(fail ? 1 : 0);

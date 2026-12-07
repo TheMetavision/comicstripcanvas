@@ -1,0 +1,531 @@
+/**
+ * Batch layout of catalogue covers through the REAL studio builder.
+ *
+ *   npm run build
+ *   node tools/builder/compose.mjs --csv "<cover-refresh.csv>" [--only a,b] [--out <dir>]
+ *   node tools/builder/compose.mjs --csv ... --save --dry-run     what would be sent
+ *   node tools/builder/compose.mjs --csv ... --save               replaces artwork (live)
+ *
+ * The proof and the print are the same SVG, and layout is never recalculated
+ * anywhere else -- so this lays nothing out. It opens the built studio page
+ * (dist/admin/studio) in headless Chromium, fills it through window.__cscStudio
+ * (a thin wrapper round the studio's own controls; see the end of
+ * src/scripts/product-builder.js), and takes exportSVG() and recipe() from the
+ * page itself.
+ *
+ * PREVIEW (the default) makes no network writes at all. The built site is
+ * served from a local server that answers /api/studio-upload the way the real
+ * one does, with a fake key, and each design is rendered locally through the
+ * server's own renderer (_shared/render.mjs prepareScene + rasterise) with the
+ * key resolved to the local file. Output, never inside the repo:
+ *
+ *   <out>/<slug>.png          the cover, about 1600px tall
+ *   <out>/<slug>.recipe.json  the recipe, without its svg
+ *   <out>/<slug>.scene.svg    the tokenised scene, exactly as it would be sent
+ *   <out>/contact-sheet.jpg   five across, cover name under each
+ *   <out>/_runs/<stamp>.json  the run log
+ *
+ * SAVE (--save) replaces the Classic artwork on each row's existing product,
+ * one design at a time. The local server proxies /api/* to --site, so the
+ * page's own chunked uploads reach the real studio-upload; then it POSTs
+ * /api/studio-save exactly as the Replace button does and waits -- reading
+ * the product's draft with the Sanity token -- until the new artworkHistory
+ * entry, images[_key="listing"] and printFile have all landed (6 minutes).
+ * If they never do, it asks POST /api/studio-render/<id> once and stops.
+ * Only Approved = TRUE rows are ever touched, and nothing is published: every
+ * write lands on the draft, which studio-save guarantees.
+ */
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+
+import {
+  parseArgs, printSummary, writeRunLog, humanMs, requireEnv, MIME_BY_EXT,
+} from './_cli.mjs';
+import {
+  DEFAULT_ART_ROOT, DEFAULT_SITE, ART_PANEL, readSheet, resolveArt, textFieldsFor, parseBurst,
+  parseOverrides, planRows, readRunLogs, previouslyReplaced, postSave, postRerender, renderMarks,
+  waitForRender, dryRunReport, validProductId, uploadKeys,
+} from './compose-lib.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const REPO = path.resolve(HERE, '../..');
+const require = createRequire(path.join(REPO, 'package.json'));
+const { prepareScene, rasterise } = await import(pathToFileURL(path.join(REPO, 'netlify/functions/_shared/render.mjs')).href);
+const { artKey, isUploadId } = await import(pathToFileURL(path.join(REPO, 'netlify/functions/_shared/studio-uploads.mjs')).href);
+const { MIME } = await import(pathToFileURL(path.join(REPO, 'netlify/functions/_shared/scene.mjs')).href);
+
+export const DIST = path.join(REPO, 'dist');
+const STUDIO_PAGE = '/admin/studio/?t=cover';
+const PREVIEW_SECRET = 'compose-preview-not-a-secret';
+const PREVIEW_TALL = 1600;
+const FONT_DIR = path.join(REPO, 'tools/builder/renderer/_fonts');
+
+const STATIC_MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.ttf': 'font/ttf',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.xml': 'application/xml',
+  '.txt': 'text/plain',
+};
+
+const HELP = `
+compose.mjs — lay catalogue covers out through the real studio builder
+
+  --csv <file>       the "CSC Cover Refresh Sheet" export (required)
+  --art-root <dir>   where each row's <Cover>\\ folder is
+                     (default ${DEFAULT_ART_ROOT})
+  --out <dir>        output folder (default <art-root>\\_compose\\<timestamp>)
+  --only <a,b>       only these slugs
+  --save             replace the Classic artwork on each row's product (LIVE)
+  --dry-run          with --save: print exactly what would be sent, send nothing
+  --force            with --save: redo rows an earlier run already replaced
+  --site <url>       where --save sends (default ${DEFAULT_SITE})
+  --help
+
+Preview is the default and makes no network writes. --save only touches rows
+with Approved = TRUE, one at a time, and never publishes.
+Needs a build: npm run build.
+`;
+
+/* ------------------------------------------------------------ the server */
+
+/**
+ * dist/ over http, plus:
+ *   /__compose/file/<token>   a local artwork file the page fetches to drop
+ *   /api/studio-upload        stub: answers as the real one does, fake key
+ *   /api/*                    proxy mode: forwarded to the site, untouched
+ */
+export function startServer({ dist = DIST, mode = 'stub', site = DEFAULT_SITE, secret = PREVIEW_SECRET,
+  log = () => {} } = {}) {
+  const files = new Map();      // token -> absolute path
+  const uploads = new Map();    // uploadId -> { parts: [], name }
+  const stored = new Map();     // key -> Buffer (what the page uploaded)
+  const calls = [];             // every /api request, for the record
+
+  const json = (res, status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+  const body = (req) => new Promise((ok, fail) => {
+    const parts = [];
+    req.on('data', (c) => parts.push(c)); req.on('end', () => ok(Buffer.concat(parts))); req.on('error', fail);
+  });
+
+  /* The real studio-upload's contract, kept to the parts the page reads:
+     an id issued on chunk 0, assembly on the last chunk, the key, the byte
+     count and the sha256 the page checks against what it sent. */
+  async function stubUpload(req, res) {
+    if (req.headers['x-csc-internal-secret'] !== secret) return json(res, 401, { error: 'Not authorised' });
+    if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
+    const index = Number(req.headers['x-upload-index']), total = Number(req.headers['x-upload-total']);
+    const bytes = Number(req.headers['x-upload-bytes']);
+    if (!Number.isInteger(index) || !Number.isInteger(total) || index < 0 || index >= total) {
+      return json(res, 400, { error: 'bad X-Upload-Index / X-Upload-Total' });
+    }
+    let id = String(req.headers['x-upload-id'] || '').trim();
+    if (index === 0 && !id) id = 'up-' + crypto.randomBytes(16).toString('hex');
+    if (!isUploadId(id)) return json(res, 400, { error: 'X-Upload-Id is missing or not one of ours' });
+    const chunk = await body(req);
+    if (!uploads.has(id)) uploads.set(id, { parts: [] });
+    uploads.get(id).parts[index] = chunk;
+    if (index < total - 1) return json(res, 200, { ok: true, uploadId: id, received: index + 1, total, done: false });
+    const whole = Buffer.concat(uploads.get(id).parts);
+    uploads.delete(id);
+    if (whole.length !== bytes) return json(res, 409, { error: `assembled ${whole.length} of ${bytes} bytes` });
+    const m = /(\.[A-Za-z0-9]+)$/.exec(String(req.headers['x-upload-name'] || ''));
+    const ext = m && MIME[m[1].toLowerCase()] ? m[1].toLowerCase() : '.png';
+    const key = artKey(id, ext);
+    stored.set(key, whole);
+    const sha256 = crypto.createHash('sha256').update(whole).digest('hex');
+    return json(res, 200, { ok: true, uploadId: id, received: total, total, done: true, key, bytes: whole.length, sha256 });
+  }
+
+  async function proxy(req, res) {
+    const payload = ['GET', 'HEAD'].includes(req.method) ? undefined : await body(req);
+    const headers = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (!['host', 'connection', 'content-length', 'origin', 'referer', 'accept-encoding'].includes(k)) headers[k] = v;
+    }
+    const up = await fetch(site + req.url, { method: req.method, headers, body: payload });
+    const buf = Buffer.from(await up.arrayBuffer());
+    res.writeHead(up.status, { 'content-type': up.headers.get('content-type') || 'application/octet-stream' });
+    res.end(buf);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = req.url.split('?')[0];
+      if (url.startsWith('/__compose/file/')) {
+        const file = files.get(decodeURIComponent(url.slice('/__compose/file/'.length)));
+        if (!file) return json(res, 404, { error: 'no such file' });
+        res.writeHead(200, { 'content-type': MIME_BY_EXT[path.extname(file).toLowerCase()] || 'application/octet-stream' });
+        return res.end(fs.readFileSync(file));
+      }
+      if (url.startsWith('/api/')) {
+        calls.push({ method: req.method, url: req.url });
+        log(`${mode === 'proxy' ? 'proxy' : 'stub'} ${req.method} ${req.url}`);
+        if (mode === 'proxy') return await proxy(req, res);
+        if (url === '/api/studio-upload') return await stubUpload(req, res);
+        return json(res, 404, { error: 'not stubbed in compose preview' });
+      }
+      let rel = decodeURIComponent(url).replace(/^\/+/, '');
+      let file = path.join(dist, rel);
+      if (!file.startsWith(dist)) return json(res, 403, { error: 'outside dist' });
+      if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
+      if (!fs.existsSync(file)) { res.writeHead(404).end('not found'); return undefined; }
+      res.writeHead(200, { 'content-type': STATIC_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream' });
+      return res.end(fs.readFileSync(file));
+    } catch (e) {
+      return json(res, 502, { error: `compose server: ${e.message}` });
+    }
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      const origin = `http://127.0.0.1:${server.address().port}`;
+      resolve({
+        origin, stored, calls,
+        offer(file) { const t = crypto.randomBytes(8).toString('hex'); files.set(t, file); return `/__compose/file/${t}`; },
+        close: () => new Promise((r) => server.close(r)),
+      });
+    });
+  });
+}
+
+/** Is dist/ built, and built with the hook in it? */
+export function checkBuild(dist = DIST) {
+  const page = path.join(dist, 'admin', 'studio', 'index.html');
+  if (!fs.existsSync(page)) throw new Error('No dist/admin/studio — run "npm run build" first.');
+  const html = fs.readFileSync(page, 'utf8');
+  const bundle = html.match(/src="\/(_astro\/ProductBuilder\.astro[^"]+\.js)"/)?.[1];
+  if (!bundle || !fs.readFileSync(path.join(dist, bundle), 'utf8').includes('__cscStudio')) {
+    throw new Error('dist/ was built before the studio hook existed — run "npm run build" again.');
+  }
+}
+
+/* --------------------------------------------------------------- the page */
+
+export async function launch() {
+  const { chromium } = require('playwright');
+  return chromium.launch({ headless: true });
+}
+
+/** A fresh studio page with the secret seeded, so studioSecret() never prompts. */
+export async function openStudio(browser, origin, { secret = PREVIEW_SECRET, path: at = STUDIO_PAGE } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+  await context.addInitScript((s) => {
+    try { sessionStorage.setItem('csc-studio-secret', s); } catch (e) { /* private */ }
+    try { localStorage.setItem('csc-guide-seen', '1'); } catch (e) { /* private */ }
+  }, secret);
+  const page = await context.newPage();
+  const problems = [];
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`); });
+  page.on('dialog', (d) => { problems.push(`dialog: ${d.message()}`); d.dismiss().catch(() => {}); });
+  await page.goto(origin + at, { waitUntil: 'load' });
+  await page.waitForFunction(() => !!window.__cscStudio, null, { timeout: 30000 });
+  return { page, context, problems };
+}
+
+/**
+ * Build one design through the hook and hand back what the page exports.
+ * Every step is a member of window.__cscStudio; nothing is computed here.
+ */
+export async function buildDesign(page, { fileUrl, name, fields, burst, overrides }) {
+  return page.evaluate(async (a) => {
+    const H = window.__cscStudio;
+    H.template('cover');
+    const blob = await (await fetch(a.fileUrl)).blob();
+    const file = new File([blob], a.name, { type: a.type });
+    const placed = await H.placeFile(a.panel, file);
+    if (placed.variant !== 'cutout') {
+      throw new Error(`${a.name} was not taken as a cut-out (the studio needs over 1% transparent pixels)`);
+    }
+    const fit = H.fitSubject(a.panel, a.overrides);
+    H.setText(a.fields);
+    let colours = null;
+    if (a.burst.mode === 'auto') colours = H.sampleColours();
+    else if (a.burst.mode === 'hex') colours = H.setBg(a.burst.value);
+    const { svg, recipe } = H.exportDesign();
+    return { placed, fit, colours, svg, recipe };
+  }, {
+    panel: ART_PANEL, fileUrl, name, type: MIME_BY_EXT[path.extname(name).toLowerCase()] || 'image/png',
+    fields, burst, overrides: overrides || {},
+  });
+}
+
+/* ------------------------------------------------------------- rendering */
+
+/** The server's renderer, with each panel's key resolved to local bytes. */
+export async function renderPreview({ svg, recipe, origin, imageBytes, tall = PREVIEW_TALL }) {
+  const prep = await prepareScene({
+    sceneSvg: svg, recipe, origin,
+    imageFor: async (panelId) => {
+      const b = imageBytes[panelId];
+      if (!b) return null;
+      return `data:${b.mime};base64,${b.buffer.toString('base64')}`;
+    },
+  });
+  try {
+    const vb = (svg.match(/viewBox="([^"]+)"/) || [])[1].split(/\s+/).map(Number);
+    const width = Math.round(tall * vb[2] / vb[3]);
+    return rasterise(prep.svg, prep.fontFiles, width).asPng();
+  } finally { prep.cleanup(); }
+}
+
+const xml = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]);
+
+/** Five across, the cover's name under each, through resvg with the brand font. */
+export async function contactSheet(items, outFile) {
+  const sharp = require('sharp');
+  const { Resvg } = require('@resvg/resvg-js');
+  if (!items.length) return null;
+  const COLS = 5, TW = 360, LABEL = 64, GAP = 24;
+  const thumbs = await Promise.all(items.map(async (it) => {
+    const buf = await sharp(it.png).resize({ width: TW }).png().toBuffer();
+    const { height } = await sharp(buf).metadata();
+    return { ...it, buf, height };
+  }));
+  const TH = Math.max(...thumbs.map((t) => t.height));
+  const rows = Math.ceil(thumbs.length / COLS);
+  const W = GAP + COLS * (TW + GAP), H = GAP + rows * (TH + LABEL + GAP);
+  const cells = thumbs.map((t, i) => {
+    const x = GAP + (i % COLS) * (TW + GAP), y = GAP + Math.floor(i / COLS) * (TH + LABEL + GAP);
+    return `<image x="${x}" y="${y}" width="${TW}" height="${t.height}" href="data:image/png;base64,${t.buf.toString('base64')}"/>`
+      + `<text x="${x + TW / 2}" y="${y + TH + 42}" font-family="Chewy" font-size="30" text-anchor="middle" fill="#111">${xml(t.label)}</text>`;
+  }).join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`
+    + `<rect width="${W}" height="${H}" fill="#f4f1ea"/>${cells}</svg>`;
+  const fontFiles = fs.readdirSync(FONT_DIR).map((f) => path.join(FONT_DIR, f));
+  const png = new Resvg(svg, { font: { fontFiles, loadSystemFonts: false, defaultFontFamily: 'Chewy' } }).render().asPng();
+  await sharp(png).jpeg({ quality: 85 }).toFile(outFile);
+  return outFile;
+}
+
+/* ------------------------------------------------------------------ main */
+
+function stamp() { return new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19); }
+
+function sanityReader() {
+  const { createClient } = require('@sanity/client');
+  const token = process.env.SANITY_READ_TOKEN || process.env.SANITY_WRITE_TOKEN;
+  if (!token) throw new Error('SANITY_READ_TOKEN (or SANITY_WRITE_TOKEN) is not set — needed to watch the render.');
+  /* Reads only. getDocument on an exact id, raw, so a draft is a draft. */
+  const client = createClient({
+    projectId: 'lwbwahym', dataset: 'production', apiVersion: '2026-04-11', token, useCdn: false, perspective: 'raw',
+  });
+  return { getDocument: (id) => client.getDocument(id) };
+}
+
+/**
+ * The whole run. Exported so the tests can drive it with a stubbed fetch.
+ * @returns {Promise<{exitCode, rows, runFile, outDir}>}
+ */
+export async function main(argv, { log = console.log, fetchImpl = (...a) => fetch(...a), sanity = null } = {}) {
+  const { opts, errors } = parseArgs(argv, {
+    csv: 'string', 'art-root': 'string', out: 'string', only: 'string', save: 'boolean',
+    'dry-run': 'boolean', force: 'boolean', site: 'string', help: 'boolean',
+  });
+  if (opts.help) { log(HELP); return { exitCode: 0, rows: [] }; }
+  if (errors.length || !opts.csv) {
+    log(errors.concat(opts.csv ? [] : ['--csv is required']).map((e) => `  ${e}`).join('\n'));
+    log(HELP);
+    return { exitCode: 2, rows: [] };
+  }
+
+  const SAVE = !!opts.save, DRY = !!opts['dry-run'], LIVE = SAVE && !DRY;
+  const mode = SAVE ? (DRY ? 'save-dry-run' : 'save') : 'preview';
+  if (DRY && !SAVE) log('  --dry-run on its own changes nothing: preview never sends anything.');
+  const artRoot = path.resolve(opts['art-root'] || DEFAULT_ART_ROOT);
+  const site = String(opts.site || DEFAULT_SITE).replace(/\/+$/, '');
+  const outDir = path.resolve(opts.out || path.join(artRoot, '_compose', stamp()));
+  if (outDir.toLowerCase().startsWith(REPO.toLowerCase() + path.sep)) {
+    throw new Error(`--out ${outDir} is inside the repo; output never goes there.`);
+  }
+
+  checkBuild();
+  const rows = readSheet(fs.readFileSync(path.resolve(opts.csv), 'utf8'));
+  const runRoots = [...new Set([path.join(artRoot, '_compose'), path.dirname(outDir)])];
+  const replaced = SAVE ? previouslyReplaced(readRunLogs(runRoots)) : new Set();
+  const { plan, missing } = planRows(rows, { only: opts.only, save: SAVE, force: !!opts.force, replaced });
+  if (missing.length) log(`  --only named ${missing.length} slug(s) no row has: ${missing.join(', ')}`);
+
+  let secret = PREVIEW_SECRET, reader = sanity;
+  if (LIVE) {
+    try {
+      const dotenv = require('dotenv');
+      dotenv.config({ path: path.join(REPO, '.env'), quiet: true });
+    } catch (e) { /* env may already be set */ }
+    secret = requireEnv('CSC_INTERNAL_SECRET', 'Put it in .env at the repo root.');
+    reader = reader || sanityReader();
+  }
+
+  fs.mkdirSync(outDir, { recursive: true });
+  log(`\ncompose — ${mode}${LIVE ? ` → ${site}` : ''}`);
+  log(`  csv      ${path.resolve(opts.csv)}`);
+  log(`  art root ${artRoot}`);
+  log(`  out      ${outDir}`);
+  log(`  rows     ${plan.filter((p) => p.run).length} to run, ${plan.filter((p) => !p.run).length} skipped\n`);
+
+  const server = await startServer({ mode: LIVE ? 'proxy' : 'stub', site, secret });
+  const browser = await launch();
+  const results = [];
+  const sheet = [];
+  const runStart = Date.now();
+  let stopped = null;
+
+  try {
+    for (const item of plan) {
+      const { slug, row } = item;
+      const rec = { slug, cover: row.Cover, productId: row['Product ID'] || null, line: row._line };
+      if (!item.run) { results.push({ ...rec, result: 'skipped', detail: item.skip, ms: 0 }); continue; }
+      if (stopped) { results.push({ ...rec, result: 'skipped', detail: `stopped: ${stopped}`, ms: 0 }); continue; }
+
+      const t0 = Date.now();
+      const timings = {};
+      let session = null;
+      try {
+        const art = resolveArt(row, artRoot);
+        const fields = textFieldsFor(row);
+        const burst = parseBurst(row['Burst colour']);
+        const overrides = parseOverrides(row);
+        if (SAVE && !validProductId(row['Product ID'])) throw new Error(`Product ID "${row['Product ID']}" is missing or not well formed`);
+        rec.files = art.files;
+        rec.cutout = art.cutoutPath;
+
+        let before = null;
+        if (LIVE) before = renderMarks(await reader.getDocument(`drafts.${row['Product ID']}`)
+          || await reader.getDocument(row['Product ID']));
+
+        const t1 = Date.now();
+        session = await openStudio(browser, server.origin, { secret });
+        const built = await buildDesign(session.page, {
+          fileUrl: server.offer(art.cutoutPath), name: path.basename(art.cutoutPath), fields, burst, overrides,
+        });
+        timings.build = Date.now() - t1;
+        /* Where the subject actually landed, read off the image as layout()
+           left it -- which is the override's placement when there is one,
+           not the automatic fit's. */
+        const { image, bounds } = built.fit;
+        const k = image.w / built.placed.natW;
+        rec.fit = {
+          zoom: built.fit.zoom, offsetX: built.fit.offsetX, offsetY: built.fit.offsetY,
+          achieved: bounds ? {
+            top: image.y + bounds.y0 * k, bottom: image.y + (bounds.y1 + 1) * k, headCx: image.x + bounds.headCx * k,
+          } : null,
+          clamped: built.fit.fit && !Object.keys(overrides).length ? built.fit.fit.clamped : null,
+          overridden: Object.keys(overrides),
+        };
+        rec.colours = built.colours;
+        if (session.problems.length) rec.pageProblems = session.problems.slice(0, 8);
+
+        /* What would be (or was) uploaded, resolved to the local file. In
+           preview the stub caught the bytes the page actually sent: if the
+           page re-encoded them, those are the bytes that are rendered. */
+        const local = fs.readFileSync(art.cutoutPath);
+        const imageBytes = {}, uploads = {};
+        for (const [panel, key] of Object.entries(uploadKeys(built.recipe))) {
+          const sent = server.stored.get(key);
+          const buffer = sent && !sent.equals(local) ? sent : local;
+          const ext = path.extname(key).toLowerCase();
+          imageBytes[panel] = { buffer, mime: MIME[ext] || MIME_BY_EXT[path.extname(art.cutoutPath).toLowerCase()] };
+          uploads[panel] = { name: path.basename(art.cutoutPath), bytes: buffer.length, reencoded: buffer !== local };
+        }
+        rec.uploads = uploads;
+
+        const recipeOut = { ...built.recipe };
+        delete recipeOut.svg;
+        fs.writeFileSync(path.join(outDir, `${slug}.recipe.json`), JSON.stringify(recipeOut, null, 1));
+        fs.writeFileSync(path.join(outDir, `${slug}.scene.svg`), built.svg);
+        const t2 = Date.now();
+        const png = await renderPreview({ svg: built.svg, recipe: built.recipe, origin: server.origin, imageBytes });
+        timings.render = Date.now() - t2;
+        fs.writeFileSync(path.join(outDir, `${slug}.png`), png);
+        sheet.push({ label: row.Cover || slug, png });
+
+        if (SAVE && DRY) {
+          const report = dryRunReport({ row, svg: built.svg, recipe: built.recipe, uploads });
+          rec.wouldSend = report;
+          log(`  ${slug} — would POST ${site}/api/studio-save`);
+          log(`    productId ${report.productId}  (${report.cover})  style classic  output ${report.output}`);
+          for (const u of report.uploads) log(`    upload:${u.panel}  ${u.file}  ${u.bytes} bytes`);
+          for (const [id, v] of Object.entries(report.text)) log(`    text ${id.padEnd(13)} ${JSON.stringify(v)}`);
+          log(`    background ${JSON.stringify(report.background)}`);
+          log(`    sceneSvg ${report.sceneSvgBytes} bytes, recipe ${report.recipeBytes} bytes`);
+        }
+
+        if (LIVE) {
+          const t3 = Date.now();
+          const saved = await postSave({
+            site, secret, productId: row['Product ID'], svg: built.svg, recipe: built.recipe, fetchImpl,
+          });
+          rec.saved = { wrote: saved.wrote, docId: saved.docId, studioUrl: saved.studioUrl };
+          log(`  ${slug} — saved (${saved.wrote}); waiting for the render…`);
+          const waited = await waitForRender({
+            getDraft: () => reader.getDocument(`drafts.${saved.id}`), before, sceneId: saved.id,
+            onPoll: (s, ms) => log(`    ${humanMs(ms)}: history ${!!s.history} listing ${!!s.listing} printFile ${!!s.printFile}`),
+          });
+          timings.render = Date.now() - t3;
+          rec.render = { done: waited.done, waitedMs: waited.waitedMs, last: waited.last };
+          if (!waited.done) {
+            const repair = await postRerender({ site, secret, productId: saved.id, fetchImpl });
+            rec.repair = repair;
+            stopped = `the render for ${slug} never landed`;
+            throw new Error(`the render did not land within ${humanMs(waited.waitedMs)}; asked `
+              + `/api/studio-render/${saved.id} once (HTTP ${repair.status}${repair.ok ? '' : ` ${repair.detail}`}) and stopped`);
+          }
+          rec.replaced = true;
+        }
+
+        const fit = rec.fit && rec.fit.achieved;
+        rec.timings = timings;
+        results.push({
+          ...rec, result: 'ok', ms: Date.now() - t0,
+          detail: `build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`
+            + (fit ? `, zoom ${rec.fit.zoom} top ${Math.round(fit.top)} bottom ${Math.round(fit.bottom)}` : '')
+            + (rec.fit && rec.fit.overridden.length ? ` (override ${rec.fit.overridden.join('/')})` : '')
+            + (rec.fit && rec.fit.clamped && (rec.fit.clamped.x || rec.fit.clamped.y || rec.fit.clamped.zoom)
+              ? ` (clamped ${['zoom', 'x', 'y'].filter((d) => rec.fit.clamped[d]).join('/')})` : ''),
+        });
+      } catch (e) {
+        results.push({ ...rec, timings, result: 'failed', ms: Date.now() - t0, detail: e.message });
+      } finally {
+        if (session) await session.context.close().catch(() => {});
+      }
+      const last = results[results.length - 1];
+      log(`  ${last.result.padEnd(7)} ${slug.padEnd(24)} ${humanMs(last.ms).padStart(7)}  ${last.detail}`);
+    }
+  } finally {
+    await browser.close().catch(() => {});
+    await server.close();
+  }
+
+  const sheetFile = await contactSheet(sheet, path.join(outDir, 'contact-sheet.jpg'));
+  const summary = {
+    succeeded: results.filter((r) => r.result === 'ok').length,
+    skipped: results.filter((r) => r.result === 'skipped').length,
+    refused: 0,
+    failed: results.filter((r) => r.result === 'failed').length,
+    calls: LIVE ? results.filter((r) => r.saved).length : 0,
+    wallMs: Date.now() - runStart,
+  };
+  const runFile = writeRunLog(outDir, {
+    tool: 'compose', mode, startedAt: new Date(runStart).toISOString(), csv: path.resolve(opts.csv),
+    artRoot, site: LIVE ? site : null, only: opts.only || null, force: !!opts.force,
+    contactSheet: sheetFile, summary, rows: results, apiCalls: server.calls,
+  });
+  printSummary({ label: `compose ${mode}`, rows: results, summary, runFile, outDir, log });
+  if (sheetFile) log(`  contact sheet: ${sheetFile}\n`);
+  return { exitCode: summary.failed ? 1 : 0, rows: results, runFile, outDir, apiCalls: server.calls };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).then((r) => process.exit(r.exitCode), (e) => {
+    console.error(`\ncompose: ${e.message}\n`);
+    process.exit(1);
+  });
+}

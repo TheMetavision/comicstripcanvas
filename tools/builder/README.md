@@ -15,6 +15,7 @@ Nothing in here is wired into the site yet — that's Steps 4 onward in
 | `comicfx.py` | Prototype comic-style filter — the shape of the effect, not the final style. |
 | `fix-csc-copy.mjs` | Sanity copy corrections. Already applied (Step 2). |
 | `viewbox-audit.mjs` | Checks every stored scene's root viewBox against the fit recomputed from its own recipe, so a scene that kept a view zoom instead of the whole sheet is caught whenever it was saved: `node --env-file=.env tools/builder/viewbox-audit.mjs`. |
+| `compose.mjs` | Batch layout of catalogue covers from the Cover Refresh Sheet CSV through the REAL studio builder (headless Chromium on `dist/admin/studio`, driven through `window.__cscStudio`). Preview by default, no network writes: `npm run build`, then `node tools/builder/compose.mjs --csv <sheet.csv> [--only a,b]`. `--save` replaces Classic artwork on approved rows only, one at a time, drafts only; `--save --dry-run` prints what would be sent. Tests: `node tools/builder/compose-tests.mjs`. Default placement targets are measured from the hand-made covers. See `src/scripts/subject-fit.js`. |
 | `site-wording-audit.md` | Page-by-page copy changes for Step 13. |
 | `builder-launch-sequence.md` | The plan and the prompts. |
 
