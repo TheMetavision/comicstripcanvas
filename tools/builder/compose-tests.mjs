@@ -310,6 +310,13 @@ say('\n7b. fit by face: the protected zone');
     .every((r) => r.face.top >= COVER_FACE_FIT.faceTopMin - 0.5 && r.bottom >= 5800);
   ok(capped, 'every one keeps the face no higher than 514 and the bottom bleeding');
 
+  /* A face whose target needs a zoom under 1: the nearest zoom that still
+     bleeds is used, never one that leaves the bottom short. */
+  const huge = fitFace({ ...base, face: { x: 900, y: 300, w: 1800, h: 2600 }, titlePoly: band(3600), maxNudge: 0 });
+  const bleedMin = (5800 - 378) / 5000;
+  ok(huge.ok && huge.zoom >= bleedMin - 1e-4 && huge.zoom < bleedMin + 0.006 && huge.bottom >= 5800,
+    'a target out of reach starts at the least zoom that still bleeds', `zoom ${huge.zoom} (floor ${bleedMin.toFixed(4)}), bottom ${huge.bottom && huge.bottom.toFixed(0)}`);
+
   const cannot = placeCover({ ...base, titlePoly: band(1500) });
   ok(cannot.status === 'needs-placement' && /clips the eyes or nose/.test(cannot.reason),
     'the zone cannot clear at any zoom with the full nudge: NEEDS PLACEMENT, saying why', cannot.reason);

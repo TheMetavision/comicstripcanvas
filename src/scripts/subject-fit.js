@@ -227,7 +227,14 @@ export function fitFace({ natW, natH, panel, face, bounds, titlePoly, boxPoly = 
   target = COVER_FACE_FIT, zoom = null, minZoom = 1, maxZoom = 4, maxNudge = null }) {
   const base = Math.max(panel.width / natW, panel.height / natH);
   const wanted = target.faceH / face.h / base;
-  const start = zoom ?? Math.min(maxZoom, Math.max(minZoom, wanted));
+  /* The bottom must always bleed. With the image's top as high as the pan
+     clamp allows (the art window's top), the cut-out's bottom only passes
+     the page at this zoom or more -- so when the target zoom is below it,
+     the target cannot be had, and the nearest zoom that can is where the
+     search starts. Nothing below it is tried either. */
+  const bleedMin = pageBottom ? (pageBottom - panel.y) / ((bounds.y1 + 1) * base) : minZoom;
+  const floor = Math.max(minZoom, Math.ceil(bleedMin * 10000) / 10000);
+  const start = zoom ?? Math.min(maxZoom, Math.max(floor, wanted));
   const limit = maxNudge ?? maxTitleNudge(titlePoly, boxPoly);
   const nudges = [];
   for (let n = 0; n < limit; n += NUDGE_STEP) nudges.push(n);
@@ -242,12 +249,16 @@ export function fitFace({ natW, natH, panel, face, bounds, titlePoly, boxPoly = 
     let pl = placeAt({ natW, natH, panel, zoom: zz, sx: fcx, sy: fcy, tx: target.faceCx, ty: target.faceCy });
     let f = faceUnder(pl, face, poly);
     const at = (pl0) => pl0.at(0, line).y;
-    /* Where the face's top should go: the target centre, but never above
-       faceTopMin (a big face centred on the target would be), and lifted
-       only as far as the title needs. */
+    /* Where the face's top should go: the target centre, kept between two
+       bounds. Low enough: never above faceTopMin, and far enough down that
+       the cut-out's bottom passes the page. High enough: the line (zone or
+       mouth) at or above the title's top. When the two cross, the low bound
+       wins and the checks below say why it failed. */
     const hk = face.h * pl.k, lineOff = (line - face.y) * pl.k;
-    let top = Math.max(target.faceTopMin, target.faceCy - hk / 2);
-    if (Number.isFinite(f.titleTop) && top + lineOff > f.titleTop) top = f.titleTop - lineOff;
+    const lower = Math.max(target.faceTopMin, pageBottom - (bounds.y1 + 1 - face.y) * pl.k);
+    const upper = Number.isFinite(f.titleTop) ? f.titleTop - lineOff : Infinity;
+    let top = Math.min(upper, Math.max(lower, target.faceCy - hk / 2));
+    if (top < lower) top = lower;
     if (Math.abs(top - f.top) > 0.5) {
       pl = placeAt({ natW, natH, panel, zoom: zz, sx: fcx, sy: fcy, tx: target.faceCx, ty: top + hk / 2 });
       f = faceUnder(pl, face, poly);
@@ -261,7 +272,7 @@ export function fitFace({ natW, natH, panel, face, bounds, titlePoly, boxPoly = 
 
   let firstZone = null, firstMouth = null, lastWhy = null, lastBottom = null;
   const seen = new Set();
-  for (let zz = start; zz >= minZoom - 1e-9; zz = zoom != null ? -1 : +(zz - 0.005).toFixed(4)) {
+  for (let zz = start; zz >= (zoom != null ? minZoom : floor) - 1e-9; zz = zoom != null ? -1 : +(zz - 0.005).toFixed(4)) {
     for (const n of nudges) {
       if (!firstMouth) {
         const m = attempt(zz, n, z.mouth);
@@ -281,7 +292,7 @@ export function fitFace({ natW, natH, panel, face, bounds, titlePoly, boxPoly = 
       ? `the title clips the eyes or nose (moved down the full ${limit} units the caption box allows) at every zoom where the cut-out still bleeds off the page`
       : lastWhy === 'bleed'
         ? `the cut-out would end at y ${Math.round(lastBottom)}, above the page bottom (${pageBottom})`
-        : `the title clips the eyes or nose at every zoom down to ${zoom ?? minZoom} even moved down the full ${limit} units the caption box allows`;
+        : `the title clips the eyes or nose at every zoom down to ${zoom ?? floor}${zoom == null && floor > minZoom ? ' (the least at which the cut-out still bleeds)' : ''} even moved down the full ${limit} units the caption box allows`;
     return { ok: false, reason, maxNudge: limit };
   }
   const f = faceUnder(pick.pl, face, shifted(titlePoly, pick.nudge));
