@@ -243,8 +243,20 @@ export function slugHash(s) {
   return h >>> 0;
 }
 
-export const PAIR_SHORTLIST = 3;
-export const PAIR_WITHIN = 0.85;
+/* A hue is one of the subject's dominant ones when its 10-degree bin holds at
+   least this share of the subject's chroma. A palette colour qualifies when
+   it is QUALIFY_DEG or more from every one of them. */
+export const DOMINANT_SHARE = 0.10;
+export const QUALIFY_DEG = 60;
+
+/** The centres of the subject's dominant hue bins. */
+export function dominantHues(bins, share = DOMINANT_SHARE) {
+  const total = bins.reduce((a, b) => a + b, 0);
+  if (!total) return [];
+  const out = [];
+  bins.forEach((w, i) => { if (w >= total * share) out.push((i + 0.5) * (360 / HUE_BINS)); });
+  return out;
+}
 
 /**
  * Every allowed pair, best first: judged by the weaker of the two (so neither
@@ -269,21 +281,25 @@ export function rankPairs(bins, palette = COMIC_PALETTE) {
 }
 
 /**
- * The burst pair. The pairs are ranked as above; the shortlist is the top
- * three, less any whose weaker score is under 85% of the best's; the slug's
- * hash picks from it. So a given cover always gets the same colours, and
- * covers whose subjects look alike still come out different. The better
- * half goes on the left.
+ * The burst pair. Every pair QUALIFIES whose two colours are each at least
+ * QUALIFY_DEG from every dominant subject hue (and, as for every pair, at
+ * least PAIR_MIN_GAP apart); the slug's hash picks one of them -- in rank
+ * order, so the list is the same every run -- never the row's place in the
+ * sheet. So a given cover always gets the same colours. When nothing
+ * qualifies, the best-scoring pair is used. The better half goes on the left.
  */
 export function chooseBurst(bins, { slug = '', palette = COMIC_PALETTE } = {}) {
   const { pairs, scored } = rankPairs(bins, palette);
-  const best = pairs[0].weak;
-  const shortlist = pairs.slice(0, PAIR_SHORTLIST).filter((p) => p.weak >= best * PAIR_WITHIN);
-  const pick = shortlist[slugHash(slug) % shortlist.length];
+  const dominant = dominantHues(bins);
+  const clear = (c) => dominant.every((h) => hueDistance(c.hue, h) >= QUALIFY_DEG);
+  const qualifying = pairs.filter((p) => clear(p.A) && clear(p.B));
+  const pool = qualifying.length ? qualifying : [pairs[0]];
+  const pick = pool[slugHash(slug) % pool.length];
   const [left, right] = pick.A.score >= pick.B.score ? [pick.A, pick.B] : [pick.B, pick.A];
   return {
     left: left.hex, right: right.hex, names: [left.name, right.name],
-    shortlist: shortlist.map((p) => `${p.A.name}/${p.B.name}`),
+    qualifying: qualifying.map((p) => `${p.A.name}/${p.B.name}`), fellBack: !qualifying.length,
+    dominant: dominant.map((h) => Math.round(h)),
     scores: Object.fromEntries(scored.map((s) => [s.name, Math.round(s.score * 10) / 10])),
   };
 }

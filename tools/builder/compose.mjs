@@ -262,7 +262,8 @@ export async function resolveBurst(burst, cutoutPath, slug = '') {
   const { data, info } = await sharp(cutoutPath).resize(256, 256, { fit: 'inside' })
     .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const pick = chooseBurst(subjectHues(data, info.width, info.height), { slug });
-  return { mode: 'hex', auto: true, value: [pick.left, pick.right], names: pick.names, scores: pick.scores, shortlist: pick.shortlist };
+  return { mode: 'hex', auto: true, value: [pick.left, pick.right], names: pick.names, scores: pick.scores,
+    qualifying: pick.qualifying, fellBack: pick.fellBack, dominant: pick.dominant };
 }
 
 /* ------------------------------------------------------------- padding */
@@ -518,7 +519,8 @@ export async function main(argv, {
         if (detected && detected.face && ['needs-placement', 'fallback'].includes(built.fit.status)) {
           const plan = padForFace({
             natW: built.placed.natW, natH: built.placed.natH, panel: built.fit.panel, face: detected.face,
-            bounds: built.fit.bounds, titlePoly: built.titlePoly, pageBottom: built.recipe.canvas.height,
+            bounds: built.fit.bounds, titlePoly: built.titlePoly, boxPoly: built.fit.boxOutline,
+            pageBottom: built.recipe.canvas.height,
           });
           rec.padPlan = { ok: plan.ok, pad: plan.pad, reason: plan.reason || null };
           if (!plan.ok) {
@@ -553,11 +555,15 @@ export async function main(argv, {
         timings.build = Date.now() - t1;
         rec.placement = built.fit.status;
         rec.placementReason = built.fit.reason;
+        rec.titleNudge = built.fit.titleNudge || 0;
+        rec.maxTitleNudge = built.fit.maxNudge;
+        rec.mouthOverlap = built.fit.mouthClear === null ? null : !built.fit.mouthClear;
         rec.faceBox = detected ? detected.face : null;
         rec.facesFound = detected ? detected.faces.length : null;
         rec.faceOnCover = built.fit.face;
         rec.burst = burst.mode === 'hex'
-          ? { mode: burst.auto ? 'auto' : 'hex', pair: burst.value, names: burst.names || null, scores: burst.scores || null }
+          ? { mode: burst.auto ? 'auto' : 'hex', pair: burst.value, names: burst.names || null, scores: burst.scores || null,
+            qualifying: burst.qualifying || null, fellBack: burst.fellBack ?? null, dominant: burst.dominant || null }
           : { mode: burst.mode };
         rec.titleColour = built.title;
         const needsPlacement = rec.placement === 'needs-placement';
@@ -648,6 +654,8 @@ export async function main(argv, {
             + `${rec.placement}${rec.placement === 'fallback' ? ` (${rec.placementReason})` : ''}`
             + (rec.padding && rec.padding.used ? ` on a padded copy (top ${rec.padding.top}, left ${rec.padding.left}, right ${rec.padding.right})` : '')
             + `, zoom ${rec.fit.zoom}`
+            + (rec.titleNudge ? `, title down ${rec.titleNudge}` : '')
+            + (rec.mouthOverlap ? ', title over mouth/chin' : '')
             + (rec.burst.pair ? `, burst ${rec.burst.names ? rec.burst.names.join('/') : rec.burst.pair.join('/')}` : `, burst ${rec.burst.mode}`)
             + (rec.titleColour ? `, title ${rec.titleColour.name || rec.titleColour.hex}` : '')
             + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`

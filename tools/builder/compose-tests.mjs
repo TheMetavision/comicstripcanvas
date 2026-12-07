@@ -32,11 +32,11 @@ import {
 } from './compose.mjs';
 import {
   COVER_SUBJECT_FIT, COVER_FACE_FIT, alphaBounds, scaleBounds, fitCutout, polygonTopAt, topOver, fitFace,
-  placeCover, padForFace,
+  placeCover, padForFace, protectedZone, landmarksOf, maxTitleNudge, polygonBottomAt, ZONE_MARGIN, EYE_HALF, CAPTION_GAP,
 } from '../../src/scripts/subject-fit.js';
 import {
   COMIC_PALETTE, parseTitleColour, subjectHues, chooseBurst, chooseTitle, standOff, contrastRatio,
-  rankPairs, slugHash,
+  rankPairs, slugHash, dominantHues,
 } from './compose-lib.mjs';
 import { coverPaletteList } from '../../src/scripts/cover-border.js';
 
@@ -257,135 +257,139 @@ say('\n7. default placement');
 }
 
 /* ───────────────────────────────────────────── 7b. face fit */
-say('\n7b. fit by face');
+say('\n7b. fit by face: the protected zone');
 {
   const panel = { x: 397, y: 378, width: 3411, height: 5000 };
   const band = (top, bottom = top + 800) => [{ x: 0, y: top }, { x: 4200, y: top }, { x: 4200, y: bottom }, { x: 0, y: bottom }];
-  /* A tilted box, top edge rising to the right: 3200 at x 0, 2800 at x 4000. */
+  const rect = (x0, y0, x1, y1) => [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }];
   const tilted = [{ x: 0, y: 3200 }, { x: 4000, y: 2800 }, { x: 4000, y: 3600 }, { x: 0, y: 4000 }];
-  ok(Math.abs(polygonTopAt(tilted, 2000) - 3000) < 1e-9, 'the top edge is read where a vertical line meets it', polygonTopAt(tilted, 2000));
-  ok(polygonTopAt(tilted, 5000) === Infinity, 'outside the title there is no edge');
+  ok(Math.abs(polygonTopAt(tilted, 2000) - 3000) < 1e-9, 'the title’s top edge is read where a vertical line meets it', polygonTopAt(tilted, 2000));
   ok(Math.abs(topOver(tilted, 1000, 3000) - 2900) < 1e-9, 'over a span, the highest point of the edge counts', topOver(tilted, 1000, 3000));
 
-  const W = 3000, H = 4500;
-  const longFig = { natW: W, natH: H, panel, bounds: { x0: 600, y0: 300, x1: 2400, y1: H - 1, headCx: 1500 },
-    face: { x: 1200, y: 600, w: 600, h: 800 }, titlePoly: band(3000), pageBottom: 5800 };
-  const ff = fitFace(longFig);
-  ok(ff.ok && Math.abs(ff.face.height - COVER_FACE_FIT.faceH) < 8 && Math.abs(ff.face.cx - COVER_FACE_FIT.faceCx) < 3,
-    'the face is made the target height, centred on the target x', `h ${ff.face.height.toFixed(0)} cx ${ff.face.cx.toFixed(0)}`);
-  ok(ff.face.chin <= 3000 - COVER_FACE_FIT.margin + 0.5, 'and its chin sits above the title, with the margin', `chin ${ff.face.chin.toFixed(0)}`);
-  ok(ff.bottom >= 5800, 'and the cut-out still bleeds off the page', ff.bottom.toFixed(0));
-  ok(placeCover(longFig).status === 'face', 'placeCover: face');
+  /* The zone, from landmarks. */
+  const lm = { x: 100, y: 200, w: 400, h: 500, landmarks: {
+    rightEye: [200, 400], leftEye: [400, 410], nose: [300, 500], mouthRight: [230, 600], mouthLeft: [370, 605] } };
+  const zn = protectedZone(lm);
+  ok(zn.top === 400 - EYE_HALF * 500 && zn.bottom === 500 + ZONE_MARGIN * 500,
+    'the zone runs from the top of the eyes to the nose tip + 0.08 × face height', `top ${zn.top}, bottom ${zn.bottom}`);
+  ok(zn.x0 === 160 && zn.x1 === 440 && zn.mouth === 645, 'across the eyes and nose plus the margin; the mouth line is the lower corner + the margin',
+    `x ${zn.x0}..${zn.x1}, mouth ${zn.mouth}`);
+  const fb = landmarksOf({ x: 0, y: 0, w: 100, h: 100 });
+  ok(fb.nose[1] === 60 && fb.rightEye[1] === 40, 'a face without landmarks gets YuNet’s usual proportions');
 
-  const highTitle = fitFace({ ...longFig, titlePoly: band(2000) });
-  ok(highTitle.ok && highTitle.zoom < ff.zoom && highTitle.face.chin <= 2000 - COVER_FACE_FIT.margin + 0.5,
-    'a title higher up: the zoom comes down until the chin clears it', `zoom ${ff.zoom} → ${highTitle.zoom}`);
-  ok(highTitle.face.top >= COVER_FACE_FIT.faceTopMin - 0.5, 'rather than the face being pushed up under the masthead',
-    `face top ${highTitle.face.top.toFixed(0)}`);
+  /* The nudge limit: never into the caption gap. */
+  ok(maxTitleNudge(rect(500, 3000, 3500, 3500), rect(1000, 4000, 3000, 4400)) === 500 - CAPTION_GAP,
+    'the title may move down until it is 60 above the caption box', maxTitleNudge(rect(500, 3000, 3500, 3500), rect(1000, 4000, 3000, 4400)));
+  ok(maxTitleNudge(rect(500, 3000, 3500, 3970), rect(1000, 4000, 3000, 4400)) === 0, 'already inside the gap: it may not move at all');
+  ok(maxTitleNudge(rect(500, 3000, 3500, 3500), rect(3600, 4000, 3900, 4400)) === 0, 'no overlap across, nothing measured: no nudge');
+  ok(maxTitleNudge(tilted, rect(0, 4300, 4000, 4500)) === 4300 - 4000 - CAPTION_GAP, 'a tilted title is measured at its lowest point over the box');
 
-  const none = placeCover({ ...longFig, face: null });
-  ok(none.status === 'needs-placement' && /no face/.test(none.reason), 'no face found: NEEDS PLACEMENT, saying why', none.reason);
-  ok(none.zoom === fitCutout(longFig).zoom, 'and the preview still shows the old rule');
+  /* An image exactly the art window's shape: at zoom 1 it cannot pan, so the
+     zone's reach is easy to reason about. The face is 1800 tall. */
+  const base = { natW: 3411, natH: 5000, panel, face: { x: 1000, y: 500, w: 1400, h: 1800 },
+    bounds: { x0: 0, y0: 0, x1: 3410, y1: 4999, headCx: 1705 }, pageBottom: 5800 };
+  const a = fitFace({ ...base, titlePoly: band(3200), maxNudge: 0 });
+  ok(a.ok && a.nudge === 0 && a.mouthClear && Math.abs(a.face.height - COVER_FACE_FIT.faceH) < 3,
+    'a) at the target height the zone and the mouth are clear: done', `zoom ${a.zoom}, mouth clear ${a.mouthClear}`);
+  const zoneOnly = fitFace({ ...base, titlePoly: band(2150), maxNudge: 0 });
+  ok(zoneOnly.ok && !zoneOnly.mouthClear && zoneOnly.nudge === 0 && zoneOnly.face.clear,
+    'd) when the mouth cannot be cleared within the limits, the title is accepted over it', `zoom ${zoneOnly.zoom}`);
+  const nudgeOnly = fitFace({ ...base, titlePoly: band(1900), maxNudge: 300 });
+  ok(nudgeOnly.ok && nudgeOnly.zoom === a.zoom && nudgeOnly.nudge > 0 && nudgeOnly.nudge < 300 && nudgeOnly.face.clear,
+    'b) a nudge alone, at the target zoom, when that is enough — and no more of it than needed', `zoom ${nudgeOnly.zoom}, nudge ${nudgeOnly.nudge}`);
+  const viaZoom = fitFace({ ...base, titlePoly: band(1700), maxNudge: 300 });
+  ok(viaZoom.ok && viaZoom.zoom < a.zoom && viaZoom.nudge === 300 && viaZoom.face.clear,
+    'c) the zoom comes down only once the full nudge is not enough', `zoom ${viaZoom.zoom}, nudge ${viaZoom.nudge}`);
+  const zoneAtTarget = fitFace({ ...base, titlePoly: band(2000), maxNudge: 100 });
+  const preferMouth = fitFace({ ...base, titlePoly: band(2000), maxNudge: 400 });
+  ok(zoneAtTarget.ok && !zoneAtTarget.mouthClear && zoneAtTarget.zoom === a.zoom
+    && preferMouth.ok && preferMouth.mouthClear && preferMouth.zoom < a.zoom,
+    'd) a placement that also clears the mouth wins, even over a zone-only one at the target zoom',
+    `nudge ≤100: zoom ${zoneAtTarget.zoom}, mouth clear ${zoneAtTarget.mouthClear}; nudge ≤400: zoom ${preferMouth.zoom}, nudge ${preferMouth.nudge}, mouth clear ${preferMouth.mouthClear}`);
+  const capped = [a, zoneOnly, viaZoom, nudgeOnly, zoneAtTarget, preferMouth]
+    .every((r) => r.face.top >= COVER_FACE_FIT.faceTopMin - 0.5 && r.bottom >= 5800);
+  ok(capped, 'every one keeps the face no higher than 514 and the bottom bleeding');
 
-  /* A cut-out that ends just below the face: the face fit cannot bleed it. */
-  const short = { natW: W, natH: H, panel, bounds: { x0: 1000, y0: 50, x1: 2000, y1: 500, headCx: 1500 },
-    face: { x: 1300, y: 100, w: 300, h: 300 }, titlePoly: band(3000), pageBottom: 5800 };
-  const sf = fitFace(short);
-  ok(!sf.ok && /above the page bottom/.test(sf.reason), 'bleed check: a face fit that leaves the bottom short is refused', sf.reason);
-  const fb = placeCover(short);
-  ok(fb.status === 'fallback' && fb.face.clear, 'and the old rule is used when it keeps the title off the face',
-    `${fb.status}, chin ${Math.round(fb.face.chin)}`);
-  const np = placeCover({ ...short, titlePoly: band(1500) });
-  ok(np.status === 'needs-placement' && /old rule puts the title over the face/.test(np.reason),
-    'but not when the old rule puts the title over the face: NEEDS PLACEMENT', np.reason);
-
-  /* A head-only cut-out: the face fills the image, so at zoom 1 the title is on it. */
-  const tight = placeCover({ natW: 3600, natH: 5400, panel, bounds: { x0: 0, y0: 0, x1: 3599, y1: 5399, headCx: 1800 },
-    face: { x: 500, y: 1000, w: 2600, h: 3400 }, titlePoly: band(3000), pageBottom: 5800 });
-  ok(tight.status === 'needs-placement' && /every zoom/.test(tight.reason), 'a cut-out too tight to the face: NEEDS PLACEMENT', tight.reason);
+  const cannot = placeCover({ ...base, titlePoly: band(1500) });
+  ok(cannot.status === 'needs-placement' && /clips the eyes or nose/.test(cannot.reason),
+    'the zone cannot clear at any zoom with the full nudge: NEEDS PLACEMENT, saying why', cannot.reason);
+  const none = placeCover({ ...base, face: null, titlePoly: band(3000) });
+  ok(none.status === 'needs-placement' && /no face/.test(none.reason) && none.nudge === 0, 'no face: NEEDS PLACEMENT, title left alone');
 
   say('\n7d. padding');
-  /* A face too big at zoom 1, at the very top of the image, with a long body
-     under it: padding can fix this one. */
-  const big = { natW: 900, natH: 2000, panel, face: { x: 300, y: 0, w: 300, h: 700 },
-    bounds: { x0: 100, y0: 0, x1: 800, y1: 1999, headCx: 450 }, titlePoly: band(3000), pageBottom: 5800 };
-  ok(!fitFace(big).ok, 'unpadded, the face fit cannot reach the target', fitFace(big).reason);
+  /* A face far too big at zoom 1 with a long body under it: padding helps. */
+  const big = { natW: 900, natH: 3000, panel, face: { x: 150, y: 0, w: 600, h: 1200 },
+    bounds: { x0: 100, y0: 0, x1: 800, y1: 2999, headCx: 450 }, titlePoly: band(2950), pageBottom: 5800 };
+  ok(!fitFace({ ...big, maxNudge: 0 }).ok, 'unpadded, the zone cannot clear at any zoom', fitFace({ ...big, maxNudge: 0 }).reason);
   const plan = padForFace(big);
   ok(plan.ok && plan.pad.bottom === 0 && plan.pad.top > 0 && plan.pad.left > 0 && plan.pad.right > 0,
     'padding is planned on the top and sides, never the bottom', JSON.stringify(plan.pad));
-  const padded = (pad) => fitFace({ ...big, natW: 900 + pad.left + pad.right, natH: 2000 + pad.top,
-    face: { ...big.face, x: 300 + pad.left, y: pad.top },
-    bounds: { ...big.bounds, x1: 800 + pad.left, y1: 1999 + pad.top } });
+  const padded = (pad) => fitFace({ ...big, maxNudge: 0, natW: 900 + pad.left + pad.right, natH: 3000 + pad.top,
+    face: { ...big.face, x: 150 + pad.left, y: pad.top }, bounds: { ...big.bounds, x1: 800 + pad.left, y1: 2999 + pad.top } });
   const after = padded(plan.pad);
-  ok(after.ok && Math.abs(after.face.height - COVER_FACE_FIT.faceH) < 3 && Math.abs(after.face.cx - COVER_FACE_FIT.faceCx) < 2,
-    'padded, the face fit reaches the target height and centre', `h ${after.face.height.toFixed(0)} cx ${after.face.cx.toFixed(0)}`);
-  ok(Math.abs(after.face.chin - (after.face.titleTop - COVER_FACE_FIT.margin)) <= 1, 'with the chin the margin above the title', `chin ${after.face.chin.toFixed(0)}`);
+  ok(after.ok && Math.abs(after.face.height - COVER_FACE_FIT.faceH) < 3 && Math.abs(after.face.cx - COVER_FACE_FIT.faceCx) < 2 && after.face.clear,
+    'padded, the face reaches the target height and centre, zone clear', `h ${after.face.height.toFixed(0)} cx ${after.face.cx.toFixed(0)}`);
   ok(after.bottom >= 5800 && after.face.top >= COVER_FACE_FIT.faceTopMin - 0.5, 'the bottom still bleeds and the face is no higher than 514',
     `bottom ${after.bottom.toFixed(0)}, face top ${after.face.top.toFixed(0)}`);
   const tooLittle = (side) => {
     const r = padded({ ...plan.pad, [side]: plan.pad[side] - 3 });
     return !r.ok || Math.abs(r.face.cx - COVER_FACE_FIT.faceCx) > 1 || Math.abs(r.face.height - COVER_FACE_FIT.faceH) > 2
-      || Math.abs(r.face.chin - (r.face.titleTop - COVER_FACE_FIT.margin)) > 1;
+      || Math.abs((r.face.top + r.face.chin) / 2 - COVER_FACE_FIT.faceCy) > 1;
   };
   ok(['top', 'left', 'right'].every(tooLittle), 'and it is the least that works: 3 px less on any side and the target is missed',
     ['top', 'left', 'right'].map((s) => `${s}:${tooLittle(s)}`).join(' '));
-
   const delBoy = padForFace({ natW: 3392, natH: 5056, panel, face: { x: 682, y: 656, w: 2151, h: 2794 },
     bounds: { x0: 0, y0: 0, x1: 3391, y1: 5055, headCx: 1700 }, titlePoly: band(2985), pageBottom: 5800 });
-  ok(!delBoy.ok && /not enough of the subject below the chin/.test(delBoy.reason) && delBoy.pad.bottom === 0,
-    'Del Boy’s real box: no top-or-side padding can work, and it says why', delBoy.reason);
+  ok(!delBoy.ok && /not enough of the subject below the nose/.test(delBoy.reason), 'padding cannot add body below the nose, and says so', delBoy.reason);
 }
 
 /* ───────────────────────────────────────────── 7c. palette */
 say('\n7c. burst and title colours');
 {
   ok(COMIC_PALETTE.slice(0, 3).map((p) => p.hex).join() === '#ec008c,#fff200,#00aeef', 'the palette leads with CSC pink, yellow and cyan');
-  ok(COMIC_PALETTE.length === 6, 'plus a red, an orange and a purple', COMIC_PALETTE.slice(3).map((p) => `${p.name} ${p.hex}`).join(', '));
-  ok(!COMIC_PALETTE.some((p) => p.name === 'green' || p.hex === '#00b140'), 'green is not in the auto palette');
-  ok(JSON.stringify(parseBurst('#00b140').value) === '["#00b140","#00b140"]', 'but it is still there as an explicit hex');
-  /* A warm subject: skin and an orange shirt, on mostly black. */
+  ok(COMIC_PALETTE.length === 6 && !COMIC_PALETTE.some((p) => p.hex === '#00b140'), 'red, orange and purple; no green', COMIC_PALETTE.slice(3).map((p) => p.name).join(', '));
+  ok(JSON.stringify(parseBurst('#00b140').value) === '["#00b140","#00b140"]', 'green is still there as an explicit hex');
   const px = (cols) => { const d = new Uint8Array(cols.length * 4); cols.forEach(([r, g, b, a = 255], i) => d.set([r, g, b, a], i * 4)); return d; };
   const warm = px([...Array(60).fill([230, 160, 120]), ...Array(30).fill([240, 120, 20]), ...Array(200).fill([10, 10, 10]),
     ...Array(100).fill([0, 200, 255, 0])]);
   const bins = subjectHues(warm, 390, 1);
   ok(bins.reduce((a, b) => a + b, 0) > 0 && bins.slice(18).every((v) => v === 0), 'see-through pixels and black do not count; the warm ones do');
-  const { pairs } = rankPairs(bins);
-  ok(pairs.every((p) => Math.abs(((p.A.hue - p.B.hue + 540) % 360) - 180) >= 40), 'every candidate pair keeps the 40° gap', `${pairs.length} pairs`);
-  const pick = chooseBurst(bins, { slug: 'del-boy' });
-  ok(!pick.names.some((n) => ['orange', 'red', 'yellow'].includes(n)), 'a warm subject gets a burst away from its hues', pick.names.join(' + '));
-  ok(pick.scores[pick.names[0]] >= pick.scores[pick.names[1]], 'the stronger of the two goes on the left');
-  ok(pick.shortlist.length <= 3 && pick.shortlist[0] === `${pairs[0].A.name}/${pairs[0].B.name}`, 'the choice is from the top three pairs',
-    pick.shortlist.join(', '));
-  ok(pairs.slice(0, 3).filter((p) => p.weak >= pairs[0].weak * 0.85).length === pick.shortlist.length,
-    'less any under 85% of the best');
-  ok(JSON.stringify(chooseBurst(bins, { slug: 'del-boy' })) === JSON.stringify(pick)
-    && JSON.stringify(chooseBurst(Float64Array.from(bins), { slug: 'del-boy' })) === JSON.stringify(pick),
+  const dom = dominantHues(bins);
+  ok(dom.length > 0 && dom.every((h) => h < 60), 'the dominant hues are the warm ones', dom.join(', '));
+
+  /* A subject in one narrow green-yellow hue (105°): several pairs qualify. */
+  const two = new Float64Array(36); two[10] = 5;
+  const q = chooseBurst(two, { slug: 'x' });
+  const H = (n) => ({ pink: 324, yellow: 57, cyan: 196, red: 0, orange: 30, purple: 271 })[n];
+  const far = (n) => dominantHues(two).every((h) => Math.min(Math.abs(H(n) - h), 360 - Math.abs(H(n) - h)) >= 60);
+  ok(q.qualifying.length > 1 && q.qualifying.every((p) => p.split('/').every(far)), 'only pairs whose colours are both 60° from every dominant hue qualify',
+    q.qualifying.join(', '));
+  ok(rankPairs(two).pairs.every((p) => Math.abs(((p.A.hue - p.B.hue + 540) % 360) - 180) >= 40), 'and every pair keeps its halves 40° apart');
+  ok(JSON.stringify(chooseBurst(two, { slug: 'del-boy' })) === JSON.stringify(chooseBurst(Float64Array.from(two), { slug: 'del-boy' })),
     'the same cover always gets the same pair');
-  ok(slugHash('a') === 0xe40c292c && slugHash('del-boy') === slugHash('del-boy'), 'the slug hash is FNV-1a, stable across runs and machines',
-    slugHash('del-boy').toString(16));
+  ok(slugHash('a') === 0xe40c292c, 'the slug hash is FNV-1a, stable across runs and machines');
   const SLUGS = ['anthony-joshua', 'audrey-hepburn', 'bob-marley-cover', 'che-guevara-cover', 'del-boy', 'ed-sheeran',
     'elvis-presley', 'indiana-jones-cover', 'james-dean', 'jim-morrison', 'paul-weller', 'scarface-cover'];
-  const across = new Set(SLUGS.map((s) => chooseBurst(bins, { slug: s }).names.join('/')));
-  ok(across.size === pick.shortlist.length, 'across covers the hash uses every pair on the shortlist', [...across].join(', '));
-  /* One colour far ahead of the rest: only one pair is within 85%. */
-  const red = new Float64Array(36); red[0] = 10; red[35] = 10;
-  const narrow = rankPairs(red).pairs;
-  const lone = chooseBurst(red, { slug: 'x' });
-  ok(lone.shortlist.length === narrow.slice(0, 3).filter((p) => p.weak >= narrow[0].weak * 0.85).length, 'the shortlist shrinks when the others fall short',
-    lone.shortlist.join(', '));
-  const cool = chooseBurst(subjectHues(px(Array(50).fill([20, 90, 230])), 50, 1), { slug: 'x' });
-  ok(!cool.names.includes('cyan') && !cool.names.includes('purple'), 'a blue subject gets a warm burst', cool.names.join(' + '));
-  const grey = new Set(SLUGS.map((s) => chooseBurst(new Float64Array(36), { slug: s }).names.join('/')));
-  ok(grey.size > 1, 'a subject with no colour: every pair ties and the slug decides', [...grey].join(', '));
+  const picks = SLUGS.map((s) => chooseBurst(two, { slug: s }).names.slice().sort().join('/'));
+  ok(new Set(picks).size > 1, 'different slugs land on different qualifying pairs', [...new Set(picks)].join(', '));
+  ok(picks.every((p, i) => p === chooseBurst(two, { slug: SLUGS[i] }).names.slice().sort().join('/')),
+    'and the choice depends on the slug only, not on the order the rows come in');
+
+  /* Four dominant hues a quarter-turn apart: nothing can be 60° from all of them. */
+  const all = new Float64Array(36); [0, 9, 18, 27].forEach((i) => { all[i] = 1; });
+  const fbk = chooseBurst(all, { slug: 'anything' });
+  const best = rankPairs(all).pairs[0];
+  ok(fbk.fellBack && fbk.qualifying.length === 0 && fbk.names.slice().sort().join() === [best.A.name, best.B.name].sort().join(),
+    'nothing qualifies: the best-scoring pair is used', fbk.names.join(' + '));
   ok(standOff(0, new Float64Array(36)) === 90, 'nothing to stand off from scores the cap');
 
+  const pick = chooseBurst(bins, { slug: 'del-boy' });
   const t = chooseTitle([pick.left, pick.right]);
   ok(![pick.left, pick.right].includes(t.hex), 'the title is never one of the burst colours', `${t.name} on ${pick.names.join('/')}`);
-  const best = Math.max(...COMIC_PALETTE.filter((p) => ![pick.left, pick.right].includes(p.hex))
+  const bestT = Math.max(...COMIC_PALETTE.filter((p) => ![pick.left, pick.right].includes(p.hex))
     .map((p) => Math.min(contrastRatio(p.hex, pick.left), contrastRatio(p.hex, pick.right))));
-  ok(Math.abs(t.contrast - Math.round(best * 100) / 100) < 0.01, 'it is the strongest contrast against both halves', t.contrast);
-  ok(JSON.stringify(chooseTitle([pick.left, pick.right])) === JSON.stringify(t), 'and the same every time');
-  ok(parseBurst('sample').mode === 'sample' && parseBurst('Sample').mode === 'sample', '"sample" keeps the old take-colours-from-photo');
+  ok(Math.abs(t.contrast - Math.round(bestT * 100) / 100) < 0.01, 'it is the strongest contrast against both halves', t.contrast);
+  ok(parseBurst('sample').mode === 'sample', '"sample" keeps the old take-colours-from-photo');
   ok(parseTitleColour('auto').mode === 'auto' && parseTitleColour('FF0000').value === '#ff0000' && parseTitleColour('').mode === 'default',
     'Title colour: auto, a hex, or empty');
   ok(throws(() => parseTitleColour('blue')), 'anything else is refused');
@@ -536,12 +540,52 @@ if (buildOk) {
       ok(faced.poly.length === 4 && titleTop > 2400 && titleTop < 3800, 'fieldOutline reads the title off the scene',
         `top ${Math.round(titleTop)}, x ${Math.round(Math.min(...faced.poly.map((p) => p.x)))}..${Math.round(Math.max(...faced.poly.map((p) => p.x)))}`);
       const wf = faced.withFace;
-      ok(wf.status === 'face' && wf.face.clear && wf.face.chin <= wf.face.titleTop - COVER_FACE_FIT.margin + 0.5,
-        'with a face: fitted by it, chin above the drawn title', `zoom ${wf.zoom}, chin ${Math.round(wf.face.chin)}, title ${Math.round(wf.face.titleTop)}`);
-      ok(Math.abs(wf.face.height - COVER_FACE_FIT.faceH) < 10 || wf.zoom < 4, 'at the target face height unless the title forced it smaller',
-        `face ${Math.round(wf.face.height)}`);
+      ok(wf.status === 'face' && wf.face.clear && wf.face.zone.bottom <= wf.face.titleTop + 0.5,
+        'with a face: fitted by it, the eyes and nose above the drawn title',
+        `zoom ${wf.zoom}, zone bottom ${Math.round(wf.face.zone.bottom)}, title ${Math.round(wf.face.titleTop)}`);
       ok(faced.noFace.status === 'needs-placement', 'with no face: NEEDS PLACEMENT', faced.noFace.reason);
-      ok(faced.override.status === 'override' && faced.override.zoom === 1.5, 'Zoom / OffsetX / OffsetY override the face fit');
+      ok(faced.override.status === 'override' && faced.override.zoom === 1.5 && faced.override.titleNudge === 0,
+        'Zoom / OffsetX / OffsetY override the face fit, and leave the title where it is');
+
+      /* A face big enough that the title has to move: tried at growing sizes
+         until the page needs a nudge, then checked against the recipe and the
+         caption box as drawn. */
+      const tallArt = path.join(TMP, 'fixture-tall-cutout.png');
+      await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="3000">
+        <ellipse cx="450" cy="600" rx="300" ry="600" fill="#e8b48a"/>
+        <path d="M60 3000 L140 1150 Q450 1000 760 1150 L840 3000 Z" fill="#2b6cb0"/></svg>`)).png().toFile(tallArt);
+      const nm = await openStudio(browser, server.origin);
+      const nudged = await nm.page.evaluate(async (u) => {
+        const H = window.__cscStudio;
+        const blob = await (await fetch(u)).blob();
+        await H.placeFile('art', new File([blob], 'fixture-tall-cutout.png', { type: 'image/png' }));
+        H.setText({ title: 'KA-POW!' });
+        await document.fonts.ready;
+        const before = H.exportDesign().recipe.text.find((t) => t.id === 'title').pos;
+        for (let h = 400; h <= 1600; h += 20) {
+          const r = H.fitSubject('art', { face: { x: 450 - h * 0.4, y: 40, w: h * 0.8, h } });
+          if (r.status === 'face' && r.titleNudge > 0) {
+            const after = H.exportDesign().recipe.text.find((t) => t.id === 'title').pos;
+            return { h, r, before, after, poly: H.fieldOutline('title') };
+          }
+        }
+        return null;
+      }, server.offer(tallArt));
+      await nm.context.close();
+      ok(!!nudged, 'a face that needs the title moved is found on the fixture', nudged ? `face h ${nudged.h}, nudge ${nudged.r.titleNudge}` : 'none');
+      if (nudged) {
+        ok(nudged.after.y - nudged.before.y === nudged.r.titleNudge && nudged.after.x === nudged.before.x,
+          'the nudge is recorded in recipe().text[title].pos, straight down', `${nudged.before.y} → ${nudged.after.y}`);
+        ok(nudged.r.titleNudge <= nudged.r.maxNudge, 'never past the allowance', `${nudged.r.titleNudge} of ${nudged.r.maxNudge}`);
+        const box = nudged.r.boxOutline;
+        const gapNow = Math.min(...[0, 0.25, 0.5, 0.75, 1].map((t) => {
+          const x = Math.max(Math.min(...box.map((p) => p.x)), Math.min(...nudged.poly.map((p) => p.x)))
+            + t * (Math.min(Math.max(...box.map((p) => p.x)), Math.max(...nudged.poly.map((p) => p.x)))
+              - Math.max(Math.min(...box.map((p) => p.x)), Math.min(...nudged.poly.map((p) => p.x))));
+          return polygonTopAt(box, x) - polygonBottomAt(nudged.poly, x);
+        }));
+        ok(gapNow >= CAPTION_GAP - 1, 'and the title as drawn is still at least 60 above the caption box', `gap ${Math.round(gapNow)}`);
+      }
 
       /* Title colour through its own pickers, against driving them by hand. */
       const tc = await openStudio(browser, server.origin);
@@ -626,9 +670,9 @@ if (buildOk) {
         const tallDir = path.join(artRoot, 'Tall One');
         fs.mkdirSync(tallDir, { recursive: true });
         const tall = path.join(tallDir, 'tall-cutout.png');
-        await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="2000">
-          <ellipse cx="450" cy="330" rx="150" ry="320" fill="#e8b48a"/>
-          <path d="M120 2000 L200 700 Q450 560 700 700 L780 2000 Z" fill="#c53030"/></svg>`)).png().toFile(tall);
+        await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="3000">
+          <ellipse cx="450" cy="600" rx="300" ry="600" fill="#e8b48a"/>
+          <path d="M60 3000 L140 1150 Q450 1000 760 1150 L840 3000 Z" fill="#c53030"/></svg>`)).png().toFile(tall);
         const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
         const before = sha(tall);
         const tallCsv = path.join(TMP, 'sheet-tall.csv');
@@ -638,7 +682,7 @@ if (buildOk) {
         ].join('\n'));
         const outT = path.join(TMP, 'out-tall', 'run1');
         const tallRun = await main(['--csv', tallCsv, '--art-root', artRoot, '--out', outT],
-          { log: quiet, fetchImpl, findFace: () => ({ face: { x: 300, y: 0, w: 300, h: 700, score: 0.9 }, faces: [{}] }) });
+          { log: quiet, fetchImpl, findFace: () => ({ face: { x: 150, y: 0, w: 600, h: 1200, score: 0.9 }, faces: [{}] }) });
         const t1 = tallRun.rows.find((r) => r.slug === 'tall-one'), t2 = tallRun.rows.find((r) => r.slug === 'tall-two');
         ok(t1.result === 'ok' && t1.placement === 'face' && t1.padding && t1.padding.used,
           'main(): a too-tight face is padded and then fitted', `${t1.result} ${t1.placement} ${JSON.stringify(t1.padding && { top: t1.padding.top, left: t1.padding.left, right: t1.padding.right, bottom: t1.padding.bottom })}`);

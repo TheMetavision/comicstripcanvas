@@ -6226,9 +6226,72 @@ export function initProductBuilder() {
     const HEX = /^#[0-9a-f]{6}$/i;
     /* A field's text box, grown by half its key line, through the rotation
        layout() gave it -- in canvas units, read off the live scene. */
+    /* The caption box, the same way: its drawn shape through its transform. */
+    const boxOutline = () => {
+      const b = T.boxes && T.boxes[0], n = b && nodes['b-' + b.id];
+      return n ? outlineEl(n.g, 0) : null;
+    };
+    /* How far fitSubject last moved the title, so a second call starts from
+       where the title was rather than stacking one nudge on another. */
+    let hookNudge = 0;
+    const nudgeTitle = (dy) => {
+      const f = T.text.find((x) => x.id === 'title');
+      if (!f || !dy) return;
+      /* What a drag in Move text does on every pointermove (wireMove):
+         shift f.pos, lay the field out again. */
+      f.pos.y += dy;
+      layoutText(f);
+    };
+    const outlineEl = (el, pad) => {
+      const b = el.getBBox();
+      const t = el.transform && el.transform.baseVal && el.transform.baseVal.consolidate();
+      const m = t ? t.matrix : null;
+      const pt = (x, y) => (m ? { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f } : { x, y });
+      return [
+        pt(b.x - pad, b.y - pad), pt(b.x + b.width + pad, b.y - pad),
+        pt(b.x + b.width + pad, b.y + b.height + pad), pt(b.x - pad, b.y + b.height + pad),
+      ];
+    };
+    /* The INK of a field, not its text box. getBBox answers with the font's
+       full line box, ascent and descent included, and an all-capitals title
+       like KA-POW! has nothing in the descent at all -- rotated, that empty
+       strip hangs its lower corner within a few units of the caption box and
+       leaves the title no room to move. So each line is measured on a canvas
+       in its own face and size (actualBoundingBox*, the ink), at its own
+       anchor and baseline as layoutText placed it, grown by half the key
+       line and taken through the field's rotation. Falls back to the box if
+       the face has not loaded, rather than measure a substitute. */
+    const inkOutlineOf = (id) => {
+      const el = nodes['t-' + id];
+      const size = parseFloat(el.getAttribute('font-size'));
+      const fam = el.getAttribute('font-family');
+      const font = `${size}px "${fam}"`;
+      if (!(document.fonts && document.fonts.check(font))) return null;
+      const g = document.createElement('canvas').getContext('2d');
+      if (!g || typeof g.measureText !== 'function') return null;
+      g.font = font; g.textAlign = el.getAttribute('text-anchor') === 'middle' ? 'center' : 'left';
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const ts of el.children) {
+        const text = ts.textContent || '';
+        if (!text.trim()) continue;
+        const m = g.measureText(text);
+        if (!Number.isFinite(m.actualBoundingBoxAscent)) return null;
+        const ax = parseFloat(ts.getAttribute('x')), by = parseFloat(ts.getAttribute('y'));
+        x0 = Math.min(x0, ax - m.actualBoundingBoxLeft); x1 = Math.max(x1, ax + m.actualBoundingBoxRight);
+        y0 = Math.min(y0, by - m.actualBoundingBoxAscent); y1 = Math.max(y1, by + m.actualBoundingBoxDescent);
+      }
+      if (!Number.isFinite(x0)) return null;
+      const pad = (parseFloat(el.style.strokeWidth) || 0) / 2;
+      const t = el.transform && el.transform.baseVal && el.transform.baseVal.consolidate();
+      const mx = t ? t.matrix : null;
+      const pt = (x, y) => (mx ? { x: mx.a * x + mx.c * y + mx.e, y: mx.b * x + mx.d * y + mx.f } : { x, y });
+      return [pt(x0 - pad, y0 - pad), pt(x1 + pad, y0 - pad), pt(x1 + pad, y1 + pad), pt(x0 - pad, y1 + pad)];
+    };
     const outlineOf = (id) => {
       const el = nodes['t-' + id];
       if (!el) throw new Error(`No text field "${id}" on ${TK}`);
+      const ink = inkOutlineOf(id);
+      if (ink) return ink;
       const b = el.getBBox();
       const pad = (parseFloat(el.style.strokeWidth) || 0) / 2;
       const t = el.transform && el.transform.baseVal && el.transform.baseVal.consolidate();
@@ -6317,12 +6380,14 @@ export function initProductBuilder() {
           g.drawImage(el, 0, 0, w, h);
           bounds = scaleBounds(alphaBounds(g.getImageData(0, 0, w, h).data, w, h), s.natW / w, s.natH / h);
           if (bounds && 'face' in opts && !overridden) {
+            if (hookNudge) { nudgeTitle(-hookNudge); hookNudge = 0; }
             decision = placeCover({
               natW: s.natW, natH: s.natH, panel: n.panel, bounds, face: opts.face || null,
-              titlePoly: nodes['t-title'] ? outlineOf('title') : null,
+              titlePoly: nodes['t-title'] ? outlineOf('title') : null, boxPoly: boxOutline(),
               pageBottom: T.canvas.height, maxZoom: maxZoomFor(panelId),
             });
             fit = { zoom: decision.zoom, ox: decision.ox, oy: decision.oy };
+            if (decision.nudge) { nudgeTitle(decision.nudge); hookNudge = decision.nudge; }
           } else if (bounds) {
             fit = fitCutout({
               natW: s.natW, natH: s.natH, panel: n.panel, bounds, zoom: zoomIn, maxZoom: maxZoomFor(panelId),
@@ -6344,6 +6409,10 @@ export function initProductBuilder() {
           status: overridden ? 'override' : (decision ? decision.status : 'auto'),
           reason: decision ? decision.reason || null : null,
           face: decision && decision.face ? decision.face : null,
+          titleNudge: decision ? decision.nudge || 0 : 0,
+          maxNudge: decision && decision.maxNudge != null ? decision.maxNudge : null,
+          mouthClear: decision && decision.face ? !!decision.face.mouthClear : null,
+          boxOutline: boxOutline(),
           panel: panelRectOf(panelId), image: imageRect(panelId),
         };
       },

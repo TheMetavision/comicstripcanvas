@@ -5,7 +5,8 @@ Face boxes on cut-out artwork, for tools/builder/compose.mjs.
 
 Prints one JSON line per image:
 
-    {"file": ..., "width": W, "height": H, "faces": [{"x","y","w","h","score"}, ...]}
+    {"file": ..., "width": W, "height": H,
+     "faces": [{"x","y","w","h","score","landmarks": {"rightEye","leftEye","nose","mouthRight","mouthLeft"}}, ...]}
 
 largest face first, in the image's own pixels. OpenCV's YuNet
 (cv2.FaceDetectorYN) with the model in tools/builder/models/
@@ -61,8 +62,12 @@ def faces(path):
         det = cv2.FaceDetectorYN.create(MODEL, '', (sw, sh), SCORE, NMS, 5000)
         _, out = det.detect(small)
         for row in (out if out is not None else []):
+            pt = lambda i: [round(float(row[i] / k), 1), round(float(row[i + 1] / k), 1)]  # noqa: E731
             found.append({'x': float(row[0] / k), 'y': float(row[1] / k), 'w': float(row[2] / k),
-                          'h': float(row[3] / k), 'score': round(float(row[14]), 3)})
+                          'h': float(row[3] / k), 'score': round(float(row[14]), 3),
+                          # YuNet's five landmarks, in the image's own pixels
+                          'landmarks': {'rightEye': pt(4), 'leftEye': pt(6), 'nose': pt(8),
+                                        'mouthRight': pt(10), 'mouthLeft': pt(12)}})
     found.sort(key=lambda f: (-f['score']))
     kept = []
     for f in found:                       # one box per face across the two scales
@@ -70,7 +75,7 @@ def faces(path):
             kept.append(f)
     kept.sort(key=lambda f: -(f['w'] * f['h']))
     return {'file': path, 'width': w, 'height': h,
-            'faces': [{k2: round(v, 1) if k2 != 'score' else v for k2, v in f.items()} for f in kept]}
+            'faces': [{k2: round(v, 1) if k2 not in ('score', 'landmarks') else v for k2, v in f.items()} for f in kept]}
 
 
 if __name__ == '__main__':
