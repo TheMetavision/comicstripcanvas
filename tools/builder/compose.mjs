@@ -102,7 +102,7 @@ Needs a build: npm run build.
  *   /api/*                    proxy mode: forwarded to the site, untouched
  */
 export function startServer({ dist = DIST, mode = 'stub', site = DEFAULT_SITE, secret = PREVIEW_SECRET,
-  log = () => {} } = {}) {
+  log = () => {}, handle = null } = {}) {
   const files = new Map();      // token -> absolute path
   const uploads = new Map();    // uploadId -> { parts: [], name }
   const stored = new Map();     // key -> Buffer (what the page uploaded)
@@ -161,6 +161,9 @@ export function startServer({ dist = DIST, mode = 'stub', site = DEFAULT_SITE, s
   const server = http.createServer(async (req, res) => {
     try {
       const url = req.url.split('?')[0];
+      /* Extra routes a test mounts (studio-open-tests serves the real
+         studio-open function and edge logic this way). */
+      if (handle && await handle(req, res)) return undefined;
       if (url.startsWith('/__compose/file/')) {
         const file = files.get(decodeURIComponent(url.slice('/__compose/file/'.length)));
         if (!file) return json(res, 404, { error: 'no such file' });

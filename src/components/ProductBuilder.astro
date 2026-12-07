@@ -441,6 +441,25 @@ const builderData = JSON.stringify(resolvePaletteTokens({
         <button id="saveProduct" class="b-btn b-btn-primary mt-3 w-full">Save as product</button>
         <p class="b-hint" id="studioHint">Renders the print master and creates a draft product in the Studio.</p>
 
+        {/* Reopens a product's latest saved design -- the draft's, if it has
+            one -- with the artwork editable, then points Replace artwork at
+            the same product and style. */}
+        <button id="openDesignOpen" class="b-btn mt-3 w-full">Open existing design&hellip;</button>
+        <div id="openBox" class="mt-3 border-[3px] border-black bg-dark-grey p-2.5" hidden>
+          <p class="b-lab">Style</p>
+          <div class="b-row mt-1" id="openStyle">
+            <button type="button" class="b-btn flex-1" data-style="classic" aria-pressed="true">Classic cover</button>
+            <button type="button" class="b-btn flex-1" data-style="fullBleed" aria-pressed="false">Full bleed</button>
+          </div>
+          <label for="openSearch" class="b-lab mt-3 block">Find the product</label>
+          <input id="openSearch" type="search" maxlength="80" autocomplete="off"
+            class="mt-2 w-full border-[3px] border-black bg-off-white p-2 font-source text-[15px] text-black"
+            placeholder="Title or slug&hellip;" />
+          <div id="openResults" class="mt-2 max-h-52 overflow-y-auto" aria-live="polite"></div>
+          <button id="openConfirm" class="b-btn b-btn-primary mt-2 w-full" hidden>Open this design</button>
+          <p class="b-hint" id="openHint" aria-live="polite">Opens the product&rsquo;s latest saved design, ready to edit and replace.</p>
+        </div>
+
         <button id="replaceOpen" class="b-btn mt-3 w-full">Replace artwork on existing product&hellip;</button>
 
         <div id="replaceBox" class="mt-3 border-[3px] border-black bg-dark-grey p-2.5" hidden>

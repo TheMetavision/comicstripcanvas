@@ -318,6 +318,17 @@
   status = 200
   force = true
 
+# "Open existing design" in the studio: a product's latest retained scene.
+# Under /admin for Basic Auth; the function also wants the internal secret and
+# refuses anything off this path. Its artwork is streamed by the
+# studio-open-art edge function at /admin/api/studio-open-art/*, which declares
+# its own path.
+[[redirects]]
+  from = "/admin/api/studio-open/*"
+  to = "/.netlify/functions/studio-open/:splat"
+  status = 200
+  force = true
+
 # And the public addresses closed, as above. /api/* maps to functions by name,
 # so without these the guard would be decoration.
 [[redirects]]
@@ -328,6 +339,18 @@
 
 [[redirects]]
   from = "/api/personalisation-edit-save"
+  to = "/404"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/api/studio-open/*"
+  to = "/404"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/api/studio-open"
   to = "/404"
   status = 404
   force = true

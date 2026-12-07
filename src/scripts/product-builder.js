@@ -2847,7 +2847,10 @@ export function initProductBuilder() {
     return Math.min(w || 0, h || 0) < HARD_MIN_SOURCE_PX;
   }
 
-  function place(id, file) {
+  /* opts.presetKey is Open existing design's, and studio-only: an upload key
+     studio-save will still accept, so the stored file is not sent again. Every
+     drop, pick and paste passes nothing and takes the path it always took. */
+  function place(id, file, opts = {}) {
     if (CUSTOMISE) return;          // a dropped file has nowhere to go here
     if (!hasConsent()) {                // belt and braces: picker, panel drop, board drop
       // Keep only the newest file per slot, so dropping twice does not upload twice.
@@ -2907,6 +2910,12 @@ export function initProductBuilder() {
          and waiting until Save as product is what produced a 413 with no
          explanation attached to it. */
       if (ADMIN) { console.warn('[builder] admin edit: refusing to upload — the photographs are already paid for'); return; }
+      if (MODE === 'studio' && opts.presetKey) {
+        state.get(id).key = opts.presetKey;
+        state.get(id).uploadPct = 100;
+        setUploadState(id, UPLOADED);
+        return;
+      }
       (MODE === 'studio' ? uploadStudio : upload)(id, file);
     };
     probe.src = url;
@@ -5357,7 +5366,16 @@ export function initProductBuilder() {
   }
 
   async function replaceSearch(term) {
-    const list = $('replaceResults');
+    return productSearch(term, {
+      list: $('replaceResults'), hint: $('replaceHint'), pickText: 'Pick the product you are replacing.',
+      onPick: (p) => { replaceTarget = p; showComparison(p); },
+    });
+  }
+
+  /* The product picker, shared by Replace artwork and Open existing design:
+     studio-save's GET ?q= search (drafts included), rendered as one button per
+     product, with the template's own category sorted first. */
+  async function productSearch(term, { list, hint, pickText, onPick }) {
     if (!list) return;
     list.innerHTML = '';
     if (term.trim().length < 2) return;
@@ -5373,11 +5391,11 @@ export function initProductBuilder() {
       if (!res.ok) throw new Error(`search failed (${res.status})`);
       products = (await res.json()).products || [];
     } catch (e) {
-      $('replaceHint').textContent = e.message;
+      if (hint) hint.textContent = e.message;
       return;
     }
-    if (!products.length) { $('replaceHint').textContent = 'Nothing matched.'; return; }
-    $('replaceHint').textContent = 'Pick the product you are replacing.';
+    if (!products.length) { if (hint) hint.textContent = 'Nothing matched.'; return; }
+    if (hint) hint.textContent = pickText;
 
     /* Products for THIS template first. Not filtered out -- redrawing a cover
        design onto an icon product is unusual but legitimate, and hiding the row
@@ -5423,10 +5441,9 @@ export function initProductBuilder() {
         `${p.title || 'untitled'}, ${categoryName(p.category)}${p.slug ? ', ' + p.slug : ''}${p.draft ? ', draft' : ''}`);
 
       b.addEventListener('click', () => {
-        replaceTarget = p;
         [...list.children].forEach((c) => c.setAttribute('aria-pressed', 'false'));
         b.setAttribute('aria-pressed', 'true');
-        showComparison(p);
+        onPick(p);
       });
       list.appendChild(b);
     });
@@ -5576,6 +5593,217 @@ export function initProductBuilder() {
       try { sessionStorage.setItem('csc-studio-secret', v); } catch (e) { /* private mode */ }
     }
     return v;
+  }
+
+  /* ---------- open an existing design (studio only) ---------- */
+  /**
+   * Reopen a product's latest saved design for editing, then point Replace
+   * artwork at the same product and style so one press writes the draft.
+   *
+   * The scene comes from /admin/api/studio-open (Basic Auth + the internal
+   * secret), which reads the DRAFT first -- after a compose --save that is the
+   * redraw, not what the site shows. It is rebuilt the way customise rebuilds
+   * one -- load() then applyRecipe() -- but the artwork is NOT pinned: it goes
+   * in through place(), the path a drop takes, so zoom, offsets, Cutout/Full
+   * picture and the upload all behave exactly as in a fresh studio build. The
+   * recipe's own zoom, offsets and variant are then put back on it.
+   *
+   * The stored file is uploaded again through putChunks (the slot shows the
+   * progress) unless studio-open says studio-save would still take its key.
+   */
+  let openTarget = null, openStyle = 'classic', openBusy = false;
+  const familyOf = (key) => Object.keys(VARIANTS).find((f) => VARIANTS[f].includes(key)) || null;
+
+  function syncOpenStyle() {
+    const row = $('openStyle');
+    if (!row) return;
+    [...row.querySelectorAll('button[data-style]')].forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.style === openStyle));
+    });
+  }
+
+  function openSay(text, bad, link) {
+    const hint = $('openHint');
+    if (!hint) return;
+    hint.textContent = text;
+    hint.classList.toggle('b-hint-bad', !!bad);
+    if (link) {
+      const a = document.createElement('a');
+      a.href = link.href; a.textContent = link.label;
+      a.style.color = '#FFF200'; a.style.textDecoration = 'underline';
+      hint.append(' ', a);
+    }
+  }
+
+  /** What applyRecipe() leaves alone and a studio design carries: the burst colours and the logo plate. */
+  function restoreStudioExtras(r) {
+    const notes = [];
+    const ac = r.background && r.background.artColours;
+    if (Array.isArray(ac) && ac.length && T.bg && T.bg.type === 'image') {
+      artColours = ac.slice();
+      repaintArt(); buildArtPickers();
+    }
+    if (r.logo && T.logo) {
+      T.logo.fillPlate = !!r.logo.fillPlate;
+      if (r.logo.plateColour) T.logo.bgColour = r.logo.plateColour;
+      const fill = $('logoFill'); if (fill) fill.checked = T.logo.fillPlate;
+      placeLogo();
+      if (r.logo.custom) notes.push(`The custom logo (${r.logo.custom}) is not kept with the design — add it again if it is wanted.`);
+    }
+    return notes;
+  }
+
+  /** Fill a panel through place() and put the recipe's placement back on it. */
+  function placeEditable(panelId, file, rp, presetKey) {
+    return new Promise((resolve, reject) => {
+      const started = Date.now();
+      place(panelId, file, presetKey ? { presetKey } : {});
+      const tick = () => {
+        const s = state.get(panelId);
+        if (s && s.file === file) {
+          if (bleedable(panelId) && rp && rp.imageVariant) {
+            s.variant = rp.imageVariant === 'cutout' ? 'cutout' : 'styled';
+            applyPanelClip(panelId);
+          }
+          const t = rp && rp.transform;
+          if (t) {
+            s.zoom = Math.max(1, Math.min(maxZoomFor(panelId), +t.zoom || 1));
+            s.ox = +t.offsetX || 0; s.oy = +t.offsetY || 0;
+          }
+          const rb = rp && rp.removeBackground;
+          if (rb) {
+            s.tol = rb.spread ?? s.tol; s.feather = rb.soften ?? s.feather;
+            if (rb.on) { s.cut = true; applyCut(panelId); }
+          }
+          layout(panelId);
+          if (selected === panelId) syncPanel();
+          refresh();
+          return resolve(s);
+        }
+        if (Date.now() - started > 60000) return reject(new Error(`${panelId}: the artwork would not decode`));
+        return setTimeout(tick, 50);
+      };
+      tick();
+    });
+  }
+
+  /** Until every panel has uploaded, saying how far along it is. */
+  function uploadsSettled() {
+    return new Promise((resolve, reject) => {
+      const tick = () => {
+        const slots = T.panels.map((p) => state.get(p.id)).filter((s) => s && !s.demo);
+        const failed = slots.find((s) => s.uploadState === FAILED);
+        if (failed) return reject(new Error(`The artwork did not upload: ${failed.uploadError}`));
+        if (slots.every((s) => s.uploadState === UPLOADED && s.key)) return resolve();
+        const pct = slots.map((s) => s.uploadPct || 0);
+        openSay(`Uploading the artwork — ${Math.round(pct.reduce((a, b) => a + b, 0) / Math.max(1, pct.length))}%…`);
+        return setTimeout(tick, 200);
+      };
+      tick();
+    });
+  }
+
+  async function openDesign(product, style) {
+    if (openBusy || !product || !product._id) return;
+    openBusy = true;
+    const btn = $('openConfirm');
+    if (btn) btn.disabled = true;
+    try {
+      openSay('Loading the design…');
+      const res = await fetch(`/admin/api/studio-open/${encodeURIComponent(product._id)}?style=${style}`, {
+        headers: { 'X-CSC-Internal-Secret': studioSecret(false) }, cache: 'no-store',
+      });
+      const { data, text } = await readReply(res);
+      if (res.status === 401) {
+        try { sessionStorage.removeItem('csc-studio-secret'); } catch (e) { /* private mode */ }
+        throw new Error('That secret was not accepted — open it again to re-enter it.');
+      }
+      if (res.status === 404 && data.error === 'no-scene') { openSay(data.message, true); return; }
+      if (!res.ok) throw new Error(reasonFrom(res, data, text, 'Could not open that design'));
+
+      const key = data.template;
+      if (!VARIANTS[INITIAL].includes(key)) {
+        const fam = familyOf(key);
+        openSay(`That is a ${TEMPLATE_WORD[key] || key} design, and this studio is on the ${TEMPLATE_WORD[INITIAL] || INITIAL} family.`,
+          true, fam ? {
+            href: `/admin/studio/?t=${fam}&open=${encodeURIComponent(product._id)}&style=${style}`,
+            label: `Open it in the ${TEMPLATE_WORD[fam] || fam} studio`,
+          } : null);
+        return;
+      }
+
+      load(key);
+      applyRecipe(data.recipe || {});
+      const notes = restoreStudioExtras(data.recipe || {});
+
+      for (const [panelId, p] of Object.entries(data.panels || {})) {
+        openSay(`Fetching the artwork for ${panelId}…`);
+        const r = await fetch(p.url, { headers: { 'X-CSC-Internal-Secret': studioSecret(false) }, cache: 'no-store' });
+        if (!r.ok) throw new Error(`Could not fetch the artwork for ${panelId} (HTTP ${r.status})`);
+        const blob = await r.blob();
+        const file = new File([blob], p.name || `${panelId}.png`, { type: blob.type || 'image/png' });
+        const rp = (data.recipe.panels || []).find((x) => x && x.id === panelId);
+        await placeEditable(panelId, file, rp, p.reuseKey || null);
+      }
+      layoutAllText();
+      await uploadsSettled();
+
+      /* Replace artwork, aimed at the same product and style. */
+      replaceStyle = data.style === 'fullBleed' ? 'fullBleed' : 'classic';
+      syncReplaceStyle();
+      replaceTarget = data.product;
+      const box = $('replaceBox'); if (box) box.hidden = false;
+      await showComparison(data.product);
+      const ob = $('openBox'); if (ob) ob.hidden = true;
+      const title = (data.product && data.product.title) || product._id;
+      openSay([`Opened "${title}" — ${ARTWORK_STYLE_LABEL[replaceStyle]}${data.rendered ? '' : ' (saved, not yet rendered)'}.`,
+        'Edit it, then press Replace the artwork.', ...notes].join(' '));
+      const rh = $('replaceHint');
+      if (rh) rh.textContent = `Ready to replace the ${ARTWORK_STYLE_LABEL[replaceStyle]} artwork on "${title}".`;
+    } catch (e) {
+      openSay(e.message || 'Could not open that design', true);
+    } finally {
+      openBusy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  if (MODE === 'studio' && $('openDesignOpen')) {
+    on('openDesignOpen', 'click', () => {
+      const box = $('openBox');
+      box.hidden = !box.hidden;
+      if (!box.hidden) $('openSearch').focus();
+    });
+    let openTimer = null;
+    on('openSearch', 'input', (e) => {
+      const term = e.target.value;
+      openTarget = null; $('openConfirm').hidden = true;
+      clearTimeout(openTimer);
+      openTimer = setTimeout(() => productSearch(term, {
+        list: $('openResults'), hint: $('openHint'), pickText: 'Pick the product to open.',
+        onPick: (p) => {
+          openTarget = p;
+          const b = $('openConfirm');
+          b.hidden = false;
+          b.textContent = `Open "${p.title || p.slug || p._id}"${p.draft ? ' (draft)' : ''}`;
+        },
+      }), 250);
+    });
+    $('openStyle').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-style]');
+      if (!b) return;
+      openStyle = b.dataset.style === 'fullBleed' ? 'fullBleed' : 'classic';
+      syncOpenStyle();
+    });
+    on('openConfirm', 'click', () => openDesign(openTarget, openStyle));
+    syncOpenStyle();
+    /* A link from another family's studio, or from anywhere: ?open=<id>&style=. */
+    const qs = new URLSearchParams(location.search);
+    if (qs.get('open')) {
+      openStyle = /full/i.test(qs.get('style') || '') ? 'fullBleed' : 'classic';
+      syncOpenStyle();
+      setTimeout(() => openDesign({ _id: qs.get('open') }, openStyle), 0);
+    }
   }
 
   on('saveProduct', 'click', async () => {
