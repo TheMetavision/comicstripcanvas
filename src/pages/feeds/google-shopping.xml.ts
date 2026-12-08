@@ -302,7 +302,7 @@ export const GET: APIRoute = async () => {
   <channel>
     <title>Comic Strip Canvas — Google Shopping Feed</title>
     <link>${SITE_URL}</link>
-    <description>Bold pop culture wall art. Canvas prints, framed prints, and posters in comic book style.</description>
+    <description>Bold pop culture wall art. Poster prints, standard canvas and gallery canvas in comic book style.</description>
     <lastBuildDate>${now}</lastBuildDate>${items.join('')}
   </channel>
 </rss>`;

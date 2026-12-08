@@ -123,3 +123,39 @@ export const feeEachPhrase = (s: FeeSummary) =>
   (s.same
     ? `Each carries a ${plainly(s.fee)} personalisation fee`
     : `${listed(s, plainly)} is the personalisation fee on each`);
+
+/* ── what a personalised design costs from ───────────────────────────────── */
+
+/**
+ * The cheapest personalised design: the cheapest line in checkout's price
+ * table (`prices`, _shared/catalog.mjs PRICES) plus the lowest of the three
+ * personalisation fees -- the same sum checkout charges, so a page that says
+ * "from" says what a basket will show. tools/builder/meta-copy.mjs works the
+ * product meta descriptions out the same way.
+ */
+export function personalisedFrom(s: FeeSummary, prices: Record<string, Record<string, number>>): number {
+  const base = Math.min(...Object.values(prices).flatMap((sizes) => Object.values(sizes)));
+  const fee = Math.min(...s.categories.map((c) => c.fee));
+  return Math.round((base + fee) * 100) / 100;
+}
+
+/** The /store/personalised meta description, under 160 characters. */
+export const personalisedPageMeta = (s: FeeSummary, prices: Record<string, Record<string, number>>) =>
+  `Your photo as comic art — Covers, Icons and Strips, made to order in the UK from ${exactly(personalisedFrom(s, prices))}. `
+  + 'FREE UK P&P on orders of £50 and over.';
+
+/**
+ * One personalised design's "From £…": the cheapest line in checkout's price
+ * table plus THAT design's fee (a book cover, an icon and a strip may differ).
+ * A slug the fees do not know falls back to the lowest fee, never to none.
+ */
+export function personalisedFromFor(s: FeeSummary, prices: Record<string, Record<string, number>>, slug: string): number {
+  const base = Math.min(...Object.values(prices).flatMap((sizes) => Object.values(sizes)));
+  const own = s.categories.find((c) => c.slug === slug);
+  const fee = own ? own.fee : Math.min(...s.categories.map((c) => c.fee));
+  return Math.round((base + fee) * 100) / 100;
+}
+
+/** The card badge on /store/personalised: "From £19.99". */
+export const personalisedCardFrom = (s: FeeSummary, prices: Record<string, Record<string, number>>, slug: string) =>
+  `From ${exactly(personalisedFromFor(s, prices, slug))}`;

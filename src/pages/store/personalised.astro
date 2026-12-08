@@ -3,7 +3,10 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import { canonicalUrl } from '../../lib/url';
 import { sanityImg } from '../../lib/sanityImage';
 import { createClient } from '@sanity/client';
-import { personalisationFees, feeSentence, feeAddPhrase, feeEachPhrase } from '../../lib/personalisation-fee';
+import {
+  personalisationFees, feeSentence, feeAddPhrase, feeEachPhrase, personalisedPageMeta, personalisedCardFrom,
+} from '../../lib/personalisation-fee';
+import { PRICES } from '../../../netlify/functions/_shared/catalog.mjs';
 
 // Build-time only, so uncached for the same reason as src/lib/sanity.ts: the
 // CDN lags a publish, and a build triggered by a content edit could otherwise
@@ -33,7 +36,7 @@ const fees = await personalisationFees();
 
 <BaseLayout
   title="Personalised Comic Art UK"
-  description="Your photo as comic art — Covers, Icons and Strips, made to order in the UK from £9.99. FREE UK P&P on orders of £50 and over."
+  description={personalisedPageMeta(fees, PRICES)}
 >
 
   <!-- Breadcrumb -->
@@ -91,7 +94,8 @@ const fees = await personalisationFees();
                 </h2>
                 <p class="text-sm text-gray-600 mb-3 line-clamp-2">{product.description}</p>
                 <div class="flex items-center justify-between">
-                  <span class="text-sm font-bold text-black">From £9.99</span>
+                  {/* Checkout's cheapest line plus this design's own fee, not a number in the template. */}
+                  <span class="text-sm font-bold text-black">{personalisedCardFrom(fees, PRICES, product.slug?.current)}</span>
                   <span class="text-sm font-bold text-comic-red uppercase tracking-wide group-hover:underline">
                     View →
                   </span>
