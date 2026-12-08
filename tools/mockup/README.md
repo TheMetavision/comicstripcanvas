@@ -114,6 +114,35 @@ Tests:
     node   tools/mockup/test-publish.mjs
     node   tools/mockup/test-publish-dryrun.mjs
 
+## Refreshing mockups from a draft (after `compose --save`)
+
+`compose --save` gives a cover's **draft** a new `images[_key=="listing"]`,
+but its `mockup-poster` and `mockup-room` still show the old artwork.
+
+    node tools/mockup/refresh-draft.mjs --slug del-boy --dry-run
+    node tools/mockup/refresh-draft.mjs --slug del-boy --slug amy-winehouse
+
+- `mockup-poster` is rendered by `render.py --from-draft --scenes poster`
+  (the same poster scene that made every poster mockup; `--from-draft` reads
+  `drafts.<id>` with the read token, takes `--slug` only, and uses the listing
+  key only, never `images[0]`).
+- `mockup-room` is rebuilt by `room.py`. The room mockups were **not** made
+  by anything in this repo: all 308 were uploaded in one batch on 2026-10-27 as
+  `<slug>-room.jpg`, 2528×1696, one room photograph with the artwork laid flat
+  into a fixed rectangle per orientation. `room.py` takes the product's own
+  current room mockup as the plate (wall, furniture and shadow kept exactly),
+  repaints the few pixels where the old art blended into the wall, and places
+  the new artwork in the measured rectangle. It refuses an artwork whose
+  orientation differs from the plate's.
+
+`refresh-draft.mjs` writes only to drafts that already exist, only to keys the
+draft already has (nothing inserted), with `ifRevisionID` on the patch, after
+re-checking the listing it rendered from. It never creates or publishes a
+document. `--dry-run` renders into `out/draft-refresh/` and sends nothing.
+Every run writes an `upload-backup-<timestamp>.json` of the drafts' images.
+
+Tests: `node tools/mockup/test-refresh-draft.mjs`, `python tools/mockup/test_room.py`.
+
 ## Slots
 
 Each mockup has a fixed `_key` on the product's `images[]`:

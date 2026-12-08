@@ -143,11 +143,30 @@ SHIP_REFERENCE_ASPECT = {"portrait": 2.0 / 3.0, "landscape": 3.0 / 2.0}
 SHIP_ASPECT_TOLERANCE = 0.15
 
 
-def groq(query, params=None):
+def read_token():
+    """A read token, for --from-draft only: drafts are not anonymously
+    readable. SANITY_READ_TOKEN from the environment, else from .env, else the
+    write token -- which this script still only ever uses to read."""
+    for name in ("SANITY_READ_TOKEN", "SANITY_WRITE_TOKEN"):
+        if os.environ.get(name):
+            return os.environ[name].strip()
+    env_path = os.path.join(ROOT, ".env")
+    if os.path.exists(env_path):
+        with open(env_path, encoding="utf-8") as f:
+            env = f.read()
+        for name in ("SANITY_READ_TOKEN", "SANITY_WRITE_TOKEN"):
+            m = re.search(rf"^{name}\s*=\s*(.+)$", env, re.M)
+            if m:
+                return m.group(1).strip().strip("'\"")
+    return None
+
+
+def groq(query, params=None, token=None):
     url = f"https://{PROJECT}.api.sanity.io/v2021-10-21/data/query/{DATASET}?query={urllib.parse.quote(query)}"
     for k, v in (params or {}).items():
         url += f"&${k}=" + urllib.parse.quote(json.dumps(v))
-    with urllib.request.urlopen(url, timeout=60) as r:
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+    with urllib.request.urlopen(req, timeout=60) as r:
         body = json.load(r)
     if "error" in body:
         raise RuntimeError(json.dumps(body["error"]))
@@ -832,9 +851,13 @@ def main():
     ap.add_argument("--accept-aspects", action="store_true",
                     help="record each face's current shape in scenes.json as accepted, "
                          "and stop warning about it")
+    ap.add_argument("--from-draft", action="store_true",
+                    help="render from each product's DRAFT listing image (drafts.<id>, "
+                         "images[_key==\"listing\"] only), e.g. after compose --save. "
+                         "Needs --slug and a read token; reads only")
     args = ap.parse_args()
 
-    kinds = [k.strip() for k in args.scenes.split(",") if k.strip()]
+    kinds =[k.strip() for k in args.scenes.split(",") if k.strip()]
     unknown = [k for k in kinds if k not in OUTPUTS]
     if unknown:
         sys.exit(f"--scenes takes scene names from {', '.join(OUTPUTS)}, not {unknown[0]!r}.\n"
@@ -852,13 +875,32 @@ def main():
     if not args.slug and not args.category:
         sys.exit("Give --slug or --category.")
 
-    q = ('*[_type == "product" && !(_id in path("drafts.**")) && '
-         + ('slug.current in $slugs' if args.slug else 'category == $category')
-         + ']{_id, title, "slug": slug.current, category, '
-         '"listing": images[_key == "listing"][0].asset._ref, '
-         '"first": images[0].asset._ref, edgeColour} | order(slug asc)')
+    token = None
+    if args.from_draft:
+        # A draft is somebody's work in progress, so this is opt-in per slug,
+        # never a whole category; and only the listing entry counts -- the
+        # images[0] fallback is for published products that predate the key,
+        # and on a draft it could be anything a Studio edit put first.
+        if not args.slug:
+            sys.exit("--from-draft takes --slug (repeatable), not --category.")
+        token = read_token()
+        if not token:
+            sys.exit("--from-draft needs SANITY_READ_TOKEN (environment or .env).")
+        q = ('*[_type == "product" && _id in path("drafts.**") && slug.current in $slugs]'
+             '{_id, title, "slug": slug.current, category, '
+             '"listing": images[_key == "listing"][0].asset._ref, edgeColour} | order(slug asc)')
+    else:
+        q = ('*[_type == "product" && !(_id in path("drafts.**")) && '
+             + ('slug.current in $slugs' if args.slug else 'category == $category')
+             + ']{_id, title, "slug": slug.current, category, '
+             '"listing": images[_key == "listing"][0].asset._ref, '
+             '"first": images[0].asset._ref, edgeColour} | order(slug asc)')
     params = {"slugs": args.slug} if args.slug else {"category": args.category}
-    products = groq(q, params) or []
+    products = groq(q, params, token=token) or []
+    if args.from_draft:
+        missing = sorted(set(args.slug) - {p["slug"] for p in products})
+        for s in missing:
+            print(f"  {s}: no draft -- skipped (nothing to render from)")
     print(f"  {len(products)} product(s)")
 
     if args.dry_run:
