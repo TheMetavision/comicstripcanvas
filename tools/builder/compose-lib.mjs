@@ -13,6 +13,9 @@ import path from 'node:path';
 import { productSlug } from '../../netlify/functions/_shared/slug.mjs';
 import { CATEGORY_FOR_TEMPLATE } from '../../netlify/functions/_shared/catalogue-category.mjs';
 import { slugFor } from './_cli.mjs';
+/* The meta description is shared with tools/fix-meta-descriptions.mjs, so a
+   new product and the backfilled ones say the same, true thing. */
+import { metaDescriptionFor } from './meta-copy.mjs';
 
 export { productSlug, CATEGORY_FOR_TEMPLATE };
 
@@ -646,8 +649,7 @@ export const COVER_TEMPLATES = Object.freeze({
   description: (t) => `${t} reimagined as a bold, vintage-style comic book cover. Dynamic composition with classic `
     + 'comic-book colour palette and dramatic halftone shading. Available as poster print, standard canvas, or gallery canvas.',
   metaTitle: (t) => `${t} | Comic Cover Art UK`,
-  metaDescription: (t) => `${t} reimagined as a dramatic comic book cover star. Canvas print, framed print or poster in `
-    + '3 sizes from £9.99. Made to order in the UK. Free P&P.',
+  metaDescription: (t) => metaDescriptionFor({ category: 'comic-book-covers', title: t }).text,
   accentColor: '#EC008C',
   featured: false,
   tags: [],
@@ -660,8 +662,7 @@ export const ICON_TEMPLATES = Object.freeze({
   description: (t) => `${t} transformed into a striking pop-art comic icon. Bold graphic portrait with vivid primary `
     + 'colours and clean comic-book lines. Available as poster print, standard canvas, or gallery canvas.',
   metaTitle: (t) => `${t} | Comic Icon Art UK`,
-  metaDescription: (t) => `${t} immortalised in bold comic book icon art. Pop culture canvas print, framed print or poster `
-    + 'in 3 sizes from £9.99. Made to order in the UK. Free P&P.',
+  metaDescription: (t) => metaDescriptionFor({ category: 'comic-book-icons', title: t }).text,
   accentColor: '#FFF200',
   featured: false,
   tags: [],
@@ -674,8 +675,7 @@ export const STRIP_TEMPLATES = Object.freeze({
   description: (t) => `${t} captured in a dynamic multi-panel comic strip. Action, humour, and iconic moments brought `
     + 'to life in classic comic-book storytelling style. Available as poster print, standard canvas, or gallery canvas.',
   metaTitle: (t) => `${t} | Comic Strip Art UK`,
-  metaDescription: (t) => `${t} — bold multi-panel comic strip wall art. Canvas print, framed print or poster in 3 sizes `
-    + 'from £9.99. Made to order in the UK. Free P&P.',
+  metaDescription: (t) => metaDescriptionFor({ category: 'comic-book-strips', title: t }).text,
   accentColor: '#00AEEF',
   featured: false,
   tags: [],

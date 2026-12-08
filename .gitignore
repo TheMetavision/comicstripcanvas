@@ -63,3 +63,6 @@ tools/builder/print-out/
 # Screenshots and other agent outputs live outside the repo, in
 # Documents\Comic Strip Canvas\<campaign>\screenshots. Never commit this.
 Claude outputs/
+
+# Restore files written by tools/fix-meta-descriptions.mjs --apply.
+tools/meta-backup-*.json
