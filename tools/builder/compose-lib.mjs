@@ -898,53 +898,104 @@ export function iconText(row) {
 /* ---------------------------------------------------------- icon colours */
 
 /*
- * Measured from the 244 retained icon scenes (studio/<id>/classic/scene.json):
- * 242 fill pairs are unique -- the boxes were coloured per artwork -- and the
- * only pair used more than once is the template's own, quote #3941A4 and
- * attribution #71BCDB (twice). "auto" is that pair: the most used, as asked,
- * which also means the template default. Text was white on a black key line
- * in all 244.
+ * The 244 retained icon scenes have 242 unique box-fill pairs: the boxes were
+ * coloured from each artwork, and that is what "auto" now does. The only pair
+ * used twice is the template's own, kept as "template". Text was white on a
+ * black key line in all 244, so that is what every box gets.
  */
-export const ICON_AUTO_BOXES = Object.freeze({ quote: '#3941a4', attribution: '#71bcdb' });
-export const ICON_TEXT_MIN_CONTRAST = 4.5;
+export const ICON_TEMPLATE_BOXES = Object.freeze({ quote: '#3941a4', attribution: '#71bcdb' });
+export const ICON_TEXT = Object.freeze({ hex: '#ffffff', keyLine: '#000000' });
 
 export function parseBoxColour(cell) {
   const v = String(cell ?? '').trim();
   if (!v || /^auto$/i.test(v)) return { mode: 'auto' };
+  if (/^template$/i.test(v)) return { mode: 'template' };
   if (/^palette$/i.test(v)) return { mode: 'palette' };
   if (/^#?[0-9a-f]{6}$/i.test(v)) return { mode: 'hex', value: `#${v.replace(/^#/, '').toLowerCase()}` };
-  throw new Error(`box colour "${v}" is not auto, palette or a #rrggbb hex`);
+  throw new Error(`box colour "${v}" is not auto, template, palette or a #rrggbb hex`);
+}
+
+/* What counts as a colour worth putting on a box. */
+export const ART_NEAR_BLACK = 40;     // brightest channel below this: near-black
+export const ART_NEAR_WHITE = 225;    // darkest channel above this: near-white
+export const ART_MIN_CHROMA = 0.2;    // chroma below this: grey
+export const ART_MIN_GAP = 40;        // degrees between the two colours
+
+const hexOf = (r, g, b) => '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
+
+/**
+ * Two vivid colours that are in the artwork.
+ *
+ * Every pixel that is not near-black, near-white or grey votes for its hue
+ * (36 bins of 10 degrees) with its chroma. The strongest hue -- a bin with its
+ * two neighbours -- gives the first colour; the strongest whose colour is at
+ * least 40 degrees from the first gives the second. Each colour is the
+ * chroma-squared weighted mean of the pixels in its bin, which keeps it to
+ * the vivid end of what is actually there rather than averaging it towards
+ * grey. Same pixels, same answer.
+ *
+ * @returns {{first, second, hues, weights} | null}  null when the artwork has
+ *          fewer than two hue families to give
+ */
+export function artworkColours(rgba, w, h, { alphaMin = 128 } = {}) {
+  const wt = new Float64Array(HUE_BINS), acc = Array.from({ length: HUE_BINS }, () => [0, 0, 0, 0]);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    if (rgba[i + 3] < alphaMin) continue;
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx < ART_NEAR_BLACK || mn > ART_NEAR_WHITE) continue;
+    const { h: hue, c } = hueChroma(r, g, b);
+    if (c < ART_MIN_CHROMA) continue;
+    const k = Math.floor(hue / (360 / HUE_BINS)) % HUE_BINS, c2 = c * c;
+    wt[k] += c;
+    acc[k][0] += r * c2; acc[k][1] += g * c2; acc[k][2] += b * c2; acc[k][3] += c2;
+  }
+  const score = (k) => wt[(k + HUE_BINS - 1) % HUE_BINS] + wt[k] + wt[(k + 1) % HUE_BINS];
+  const colourOf = (k) => (acc[k][3] ? hexOf(acc[k][0] / acc[k][3], acc[k][1] / acc[k][3], acc[k][2] / acc[k][3]) : null);
+  const hueOfHex = (hex) => hueChroma(...rgbOf(hex)).h;
+  /* Ranked by neighbourhood strength; only bins that hold pixels themselves. */
+  const ranked = [...Array(HUE_BINS).keys()].filter((k) => wt[k] > 0)
+    .sort((a, b) => score(b) - score(a) || a - b);
+  if (!ranked.length) return null;
+  const first = colourOf(ranked[0]);
+  const h1 = hueOfHex(first);
+  const k2 = ranked.slice(1).find((k) => hueDistance(hueOfHex(colourOf(k)), h1) >= ART_MIN_GAP);
+  if (k2 === undefined) return null;
+  const second = colourOf(k2);
+  return {
+    first, second, hues: [Math.round(h1), Math.round(hueOfHex(second))],
+    weights: [Math.round(score(ranked[0]) * 10) / 10, Math.round(score(k2) * 10) / 10],
+  };
 }
 
 /**
- * Black or white, whichever reaches 4.5:1 on the fill. Both do on mid-dark
- * fills; then white, which is what all 244 retained icons use. Neither does
- * on a few mid tones; then the stronger of the two, flagged.
+ * Both boxes' fills for a row, and white text on a black key line in each.
+ *   auto      the artwork's two colours (quote: the stronger), or the
+ *             template pair, flagged, when the artwork has only one hue family
+ *   template  #3941A4 / #71BCDB
+ *   palette   the cover palette by slug hash, never the same in both boxes
+ *   #rrggbb   as given
+ * @param art  artworkColours() for this row's file (needed only for auto)
  */
-export function iconTextColour(fill) {
-  const w = contrastRatio('#ffffff', fill), b = contrastRatio('#000000', fill);
-  const hex = w >= ICON_TEXT_MIN_CONTRAST || w >= b ? '#ffffff' : '#000000';
-  const contrast = hex === '#ffffff' ? w : b;
-  return { hex, keyLine: keyLineFor(hex), contrast: Math.round(contrast * 100) / 100, ok: contrast >= ICON_TEXT_MIN_CONTRAST };
-}
-
-/** Both boxes' fills and text colours for a row. */
-export function iconColours(row, slug) {
+export function iconColours(row, slug, art = null) {
   const want = { quote: parseBoxColour(row['Quote box colour']), attribution: parseBoxColour(row['Attribution box colour']) };
   const n = COMIC_PALETTE.length;
   const out = {};
   for (const id of ['quote', 'attribution']) {
     const w = want[id];
-    let fill, name = null;
+    let fill, name = null, note = null;
     if (w.mode === 'hex') fill = w.value;
-    else if (w.mode === 'auto') fill = ICON_AUTO_BOXES[id];
-    else {
+    else if (w.mode === 'template') fill = ICON_TEMPLATE_BOXES[id];
+    else if (w.mode === 'auto') {
+      if (art) fill = id === 'quote' ? art.first : art.second;
+      else { fill = ICON_TEMPLATE_BOXES[id]; note = 'the artwork has fewer than two vivid colours 40° apart: template colour used'; }
+    } else {
       /* Stable by slug; the attribution never repeats the quote's colour. */
       let i = slugHash(`${slug}:${id}`) % n;
       if (id === 'attribution' && out.quote && out.quote.mode === 'palette' && COMIC_PALETTE[i].hex === out.quote.fill) i = (i + 1) % n;
       ({ hex: fill, name } = COMIC_PALETTE[i]);
     }
-    out[id] = { mode: w.mode, fill, name, text: iconTextColour(fill) };
+    out[id] = { mode: w.mode, fill, name, note, text: { ...ICON_TEXT } };
   }
   return out;
 }

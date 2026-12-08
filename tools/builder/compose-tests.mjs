@@ -27,8 +27,8 @@ import {
   parseOverrides, planRows, previouslyReplaced, readRunLogs, saveFields, postSave, renderLanded,
   renderMarks, waitForRender, reasonFrom, uploadKeys, dryRunReport,
   routeRow, idsFileFor, readIds, appendId, createdIds, duplicateCheck, copyPatch, COVER_TEMPLATES, studioSaveCreates,
-  kindOf, readKindSheet, titleOf, iconTemplateFor, parseIconArtCell, iconText, parseBoxColour, iconColours, iconTextColour,
-  ICON_AUTO_BOXES, planIconPlacement, faceSet, smallText, ICON_DEFAULTS, ICON_TEMPLATES,
+  kindOf, readKindSheet, titleOf, iconTemplateFor, parseIconArtCell, iconText, parseBoxColour, iconColours, artworkColours,
+  ICON_TEMPLATE_BOXES, ICON_TEXT, planIconPlacement, faceSet, smallText, ICON_DEFAULTS, ICON_TEMPLATES,
 } from './compose-lib.mjs';
 import {
   REPO, DIST, startServer, launch, openStudio, main, checkBuild, detectFace,
@@ -340,26 +340,39 @@ say('\n5c. icons: kind routing, the sheet, words, colours, placement order');
   ok(iconText({ Quote: ' Hi ', Attribution: ' — X ' }).quote === 'Hi', 'words are trimmed');
 
   /* Colours. */
-  ok(parseBoxColour('').mode === 'auto' && parseBoxColour('AUTO').mode === 'auto' && parseBoxColour('palette').mode === 'palette'
-    && parseBoxColour('3366CC').value === '#3366cc', 'box colour: blank/auto, palette, hex (with or without #)');
-  ok(throws(() => parseBoxColour('blue'), /not auto, palette/), 'anything else is refused');
-  const auto = iconColours({ 'Quote box colour': 'auto', 'Attribution box colour': '' }, 'x');
-  ok(auto.quote.fill === ICON_AUTO_BOXES.quote && auto.attribution.fill === ICON_AUTO_BOXES.attribution, 'auto = the measured most-used pair');
+  ok(parseBoxColour('').mode === 'auto' && parseBoxColour('AUTO').mode === 'auto' && parseBoxColour('template').mode === 'template'
+    && parseBoxColour('palette').mode === 'palette' && parseBoxColour('3366CC').value === '#3366cc', 'box colour: blank/auto, template, palette, hex (with or without #)');
+  ok(throws(() => parseBoxColour('blue'), /not auto, template, palette/), 'anything else is refused');
+
+  /* Artwork colours: a synthetic picture with grey, near-black and near-white
+     (all ignored), a big red field, an orange one only 30 degrees from it, and
+     a smaller blue one. Red, then blue -- orange is too close to red. */
+  const W = 100, Hh = 100, px = new Uint8Array(W * Hh * 4);
+  const paint = (y0, y1, rgb) => { for (let y = y0; y < y1; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; px.set([...rgb, 255], i); } };
+  paint(0, 30, [128, 128, 128]); paint(30, 40, [10, 10, 12]); paint(40, 50, [245, 245, 240]);
+  paint(50, 70, [220, 30, 30]); paint(70, 85, [230, 130, 20]); paint(85, 100, [30, 80, 220]);
+  const ac = artworkColours(px, W, Hh);
+  ok(ac && ac.first === '#dc1e1e' && ac.second === '#1e50dc', 'artwork colours: the strongest vivid hue, then the strongest 40°+ away (orange skipped)', JSON.stringify(ac));
+  ok(JSON.stringify(artworkColours(px, W, Hh)) === JSON.stringify(ac), 'deterministic for the same pixels');
+  const grey = new Uint8Array(W * Hh * 4); for (let i = 0; i < grey.length; i += 4) grey.set([120, 125, 130, 255], i);
+  ok(artworkColours(grey, W, Hh) === null, 'a grey picture has no colours to give');
+  const mono = new Uint8Array(W * Hh * 4); for (let i = 0; i < mono.length; i += 4) mono.set([200 + (i % 7), 40, 40, 255], i);
+  ok(artworkColours(mono, W, Hh) === null, 'nor does one with a single hue family');
+  const fromArt = iconColours({ 'Quote box colour': 'auto', 'Attribution box colour': '' }, 'x', ac);
+  ok(fromArt.quote.fill === ac.first && fromArt.attribution.fill === ac.second && fromArt.quote.mode === 'auto', 'auto = the artwork\'s colours, the stronger on the quote');
+  const noArt = iconColours({ 'Quote box colour': 'auto', 'Attribution box colour': 'auto' }, 'x', null);
+  ok(noArt.quote.fill === ICON_TEMPLATE_BOXES.quote && /fewer than two vivid colours/.test(noArt.quote.note), 'no artwork colours: the template pair, with a note');
+  const tpl = iconColours({ 'Quote box colour': 'template', 'Attribution box colour': 'template' }, 'x', ac);
+  ok(tpl.quote.fill === '#3941a4' && tpl.attribution.fill === '#71bcdb', '"template" is the old #3941A4 / #71BCDB pair');
   const pal1 = iconColours({ 'Quote box colour': 'palette', 'Attribution box colour': 'palette' }, 'led-zeppelin');
   const pal2 = iconColours({ 'Quote box colour': 'palette', 'Attribution box colour': 'palette' }, 'led-zeppelin');
   ok(JSON.stringify(pal1) === JSON.stringify(pal2) && COMIC_PALETTE.some((c) => c.hex === pal1.quote.fill), 'palette: from the cover palette, stable by slug');
   ok(pal1.quote.fill !== pal1.attribution.fill, 'and the two boxes never share a colour');
   const slugsSeen = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((s) => iconColours({ 'Quote box colour': 'palette', 'Attribution box colour': 'palette' }, s).quote.fill));
   ok(slugsSeen.size > 1, 'and varies across slugs', [...slugsSeen].join(' '));
-  ok(iconColours({ 'Quote box colour': '#112233', 'Attribution box colour': 'auto' }, 'x').quote.fill === '#112233', 'a hex overrides');
-  const dark = iconTextColour('#3941a4'), light = iconTextColour('#fff200'), mid = iconTextColour('#71bcdb');
-  ok(dark.hex === '#ffffff' && dark.keyLine === '#000000' && dark.contrast >= 4.5, 'white on a dark fill (≥4.5:1), black key line', dark.contrast);
-  ok(light.hex === '#000000' && light.keyLine === '#ffffff' && light.contrast >= 4.5, 'black on yellow, white key line', light.contrast);
-  ok(mid.hex === '#000000' && mid.ok, 'black on the light-blue attribution fill (white is under 4.5:1 there)', `${contrastRatio('#ffffff', '#71bcdb').toFixed(2)} vs ${mid.contrast}`);
-  const both = iconTextColour('#000080');
-  ok(both.hex === '#ffffff', 'both pass: white, as every retained icon uses');
-  const neither = iconTextColour('#808080');
-  ok(!neither.ok || neither.contrast >= 4.5, 'a fill where neither reaches 4.5:1 is flagged, not hidden', `${neither.hex} ${neither.contrast}`);
+  ok(iconColours({ 'Quote box colour': '#112233', 'Attribution box colour': 'auto' }, 'x', ac).quote.fill === '#112233', 'a hex overrides');
+  ok([fromArt, tpl, pal1].every((c) => ['quote', 'attribution'].every((id) => c[id].text.hex === '#ffffff' && c[id].text.keyLine === '#000000')),
+    'text is white on a black key line in both boxes, whatever the fill (as all 244 live icons)');
 
   /* Placement: default → pan → move boxes → needs placement. */
   const canvas = { width: 4800, height: 7200 }, panel = { x: 0, y: 0, width: 4800, height: 7200 };
@@ -1115,13 +1128,15 @@ if (buildOk) {
         ok(Math.abs(tq(ru).pos.y - tq(rc).pos.y - u.boxes.moved.y) < 1 && Math.abs(tq(ru).pos.x - tq(rc).pos.x - u.boxes.moved.x) < 1 && tq(ru).movesWithBox,
           'and the words moved with their box', `${JSON.stringify(tq(ru).pos)} vs ${JSON.stringify(tq(rc).pos)}`);
         ok(ru.panels[0].transform.zoom === 1 && ru.panels[0].transform.offsetX === 0 && ru.panels[0].transform.offsetY === 0, 'the art was not zoomed or panned');
-        ok(ru.boxes.find((x) => x.id === 'quote').fillColour === ICON_AUTO_BOXES.quote && tq(ru).colours[0] === '#ffffff' && tq(ru).keyLine === '#000000',
-          'auto boxes; white text on the dark quote box, black key line');
+        /* The fixture is a blue field (#3a6ea5) with a skin-tone ellipse (#e8b48a). */
+        const near = (h, want) => [1, 3, 5].every((i) => Math.abs(parseInt(h.slice(i, i + 2), 16) - parseInt(want.slice(i, i + 2), 16)) <= 6);
+        ok(near(ru.boxes.find((x) => x.id === 'quote').fillColour, '#3a6ea5') && near(ru.boxes.find((x) => x.id === 'attribution').fillColour, '#e8b48a'),
+          'auto: the artwork\'s own two colours, the stronger (the blue field) on the quote', ru.boxes.map((x) => x.fillColour).join(' '));
         const ta = (r) => r.text.find((t) => t.id === 'attribution');
-        ok(ta(ru).colours[0] === '#000000' && ta(ru).keyLine === '#ffffff', 'black text on the light attribution box (4.5:1 rule)');
+        ok([tq(ru), ta(ru)].every((t) => t.colours[0] === '#ffffff' && t.keyLine === '#000000'), 'white text, black key line, in both boxes');
         const rl = rcp('icon-land');
         ok(COMIC_PALETTE.some((p) => p.hex === rl.boxes.find((x) => x.id === 'quote').fillColour) && rl.boxes.find((x) => x.id === 'attribution').fillColour === '#fff200'
-          && ta(rl).colours[0] === '#000000', 'landscape: palette quote box, hex attribution box, black on yellow');
+          && ta(rl).colours[0] === '#ffffff', 'landscape: palette quote box, hex attribution box, white text even on yellow');
         ok(tq(ru).value === 'Same words here.' && ta(ru).value === '— Someone', 'the words are the sheet\'s');
         ok(icons.rows.every((r) => r.result !== 'failed'), 'no failures', icons.rows.map((r) => `${r.slug}:${r.result}`).join(' '));
         const bad = await main(['--kind', 'strips', '--csv', icsv], { log: quiet, fetchImpl, findFace: faceFor });

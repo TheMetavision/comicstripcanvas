@@ -65,7 +65,7 @@ import {
   chooseTitle, keyLineFor, idsFileFor, readIds, appendId, createdIds, routeRow, duplicateCheck, copyPatch,
   studioSaveCreates, CATEGORY_FOR_TEMPLATE,
   KINDS, kindOf, readKindSheet, titleOf, iconTemplateFor, resolveIconArt, iconText, iconColours,
-  ICON_DEFAULTS, planIconPlacement, faceSet, smallText,
+  ICON_DEFAULTS, planIconPlacement, faceSet, smallText, parseBoxColour, artworkColours,
 } from './compose-lib.mjs';
 import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 
@@ -287,6 +287,14 @@ export function detectFace(file, { spawn = require('node:child_process').spawnSy
 }
 
 /* ------------------------------------------------------------- colours */
+
+/** An icon's two artwork colours (compose-lib artworkColours), read from a 256px copy. */
+export async function readArtworkColours(file) {
+  const sharp = require('sharp');
+  const { data, info } = await sharp(file).resize(256, 256, { fit: 'inside' })
+    .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return artworkColours(data, info.width, info.height);
+}
 
 /** The burst for a row, decided here where it is the sheet's choice and not the builder's. */
 export async function resolveBurst(burst, cutoutPath, slug = '') {
@@ -621,13 +629,15 @@ export async function main(argv, {
       const timings = {};
       let session = null;
       try {
-        let art, fields, burst, title, overrides, detected, iconArt, iconWords, iconCols, iconTemplate;
+        let art, fields, burst, title, overrides, detected, iconArt, iconWords, iconCols, iconTemplate, iconArtColours;
         if (ICON) {
           /* Refusals first: a blank quote or attribution never gets further. */
           iconTemplate = iconTemplateFor(row.Orientation);
           iconWords = iconText(row);
           iconArt = resolveIconArt(row, artRoot);
-          iconCols = iconColours(row, slug);
+          const wantsArt = [row['Quote box colour'], row['Attribution box colour']].some((v) => parseBoxColour(v).mode === 'auto');
+          iconArtColours = wantsArt ? await readArtworkColours(iconArt.path) : null;
+          iconCols = iconColours(row, slug, iconArtColours);
           overrides = parseOverrides(row);
           detected = Object.keys(overrides).length ? null : findFace(iconArt.path);
           rec.files = [iconArt.file];
@@ -694,9 +704,10 @@ export async function main(argv, {
             linked: built.layout.linked, moved: p.shift, defaultShift: ICON_DEFAULTS.boxes[iconTemplate],
             offsets: Object.fromEntries(built.layout.boxes.map((b) => [b.id, b.offset])),
           };
+          rec.artworkColours = iconArtColours;
           rec.boxColours = Object.fromEntries(['quote', 'attribution'].map((id) => [id, {
             mode: iconCols[id].mode, fill: iconCols[id].fill, name: iconCols[id].name,
-            text: iconCols[id].text.hex, keyLine: iconCols[id].text.keyLine, contrast: iconCols[id].text.contrast,
+            text: iconCols[id].text.hex, keyLine: iconCols[id].text.keyLine, note: iconCols[id].note,
           }]));
           rec.text = built.layout.text;
           rec.warnings = [];
@@ -704,7 +715,7 @@ export async function main(argv, {
             rec.warnings.push(`quote fitted at ${t.resolved} — ${Math.round(t.share * 100)}% of the template's ${t.base} (too long for the box)`);
           }
           for (const id of ['quote', 'attribution']) {
-            if (!iconCols[id].text.ok) rec.warnings.push(`${id} text ${iconCols[id].text.hex} on ${iconCols[id].fill} is ${iconCols[id].text.contrast}:1, under 4.5:1`);
+            if (iconCols[id].note) rec.warnings.push(`${id} box: ${iconCols[id].note}`);
           }
           needsPlacement = p.status === 'needs-placement';
           rec.review = p.status === 'no-face';
@@ -931,7 +942,7 @@ export async function main(argv, {
               + (rec.placement === 'panned' ? ` (${Math.round(rec.fit.offsetX)}, ${Math.round(rec.fit.offsetY)})` : '')
               + (rec.review ? ' — REVIEW' : '')
               + `, zoom ${rec.fit.zoom}, faces ${rec.facesPlanned ?? '-'}`
-              + `, boxes ${c.quote.fill}/${c.attribution.fill} text ${c.quote.text}/${c.attribution.text}`
+              + `, boxes ${c.quote.fill}/${c.attribution.fill} (${c.quote.mode === c.attribution.mode ? c.quote.mode : `${c.quote.mode}/${c.attribution.mode}`})`
               + (rec.warnings.length ? `, WARN ${rec.warnings.join('; ')}` : '')
               + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`,
           });
