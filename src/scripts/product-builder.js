@@ -6708,6 +6708,77 @@ export function initProductBuilder() {
       exportDesign() {
         return { svg: exportSVG(), recipe: recipe() };
       },
+
+      /* ---- the icon templates (tools/builder/compose.mjs --kind icons) ---- */
+
+      /**
+       * The speech boxes and their words as drawn: each box's outline (shadow
+       * included, through its transform) as a rect in canvas units, its
+       * offset and fill; each field's base size and the size it was fitted
+       * to. Read off the live scene.
+       */
+      iconLayout() {
+        const rectOf = (pts) => {
+          const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+          return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+        };
+        return {
+          template: TK, canvas: { ...T.canvas }, linked: boxesLinked,
+          boxes: (T.boxes || []).map((b) => ({
+            id: b.id, rect: rectOf(outlineEl(nodes['b-' + b.id].g, 0)), offset: { x: b.dx, y: b.dy }, fill: b.fillColour,
+          })),
+          text: T.text.map((f) => ({ id: f.id, base: f.fontSize, resolved: f.resolved, lines: f.lines })),
+        };
+      },
+
+      /**
+       * Move every box together by (dx, dy), exactly as a linked drag does:
+       * "Link boxes" ticked through its own checkbox, then the same mover a
+       * pointermove calls (dragBoxes), so each box's offset -- and every field
+       * set to move with its box -- carries the move, and recipe() records it
+       * as a manual drag with boxesLinked true.
+       */
+      moveBoxes(dx, dy) {
+        if (!canLinkBoxes(T.boxes)) throw new Error(`Template ${TK} has no boxes to move together`);
+        const lcb = $('box-link');
+        if (lcb && !lcb.checked) { lcb.checked = true; fire(lcb, 'change'); }
+        if (!lcb) boxesLinked = true;
+        const sx = Number(dx) || 0, sy = Number(dy) || 0;
+        redrawBoxes(dragBoxes(T.boxes, T.text, T.boxes[0], sx, sy, true));
+        layoutAllText();
+        return this.iconLayout();
+      },
+
+      /** Each box's fill through its own colour input in the Boxes panel. */
+      boxColours(fills = {}) {
+        const rows = [...(($('boxFields') || root).querySelectorAll('.b-fld'))];
+        for (const [id, hex] of Object.entries(fills)) {
+          if (!HEX.test(String(hex))) throw new Error(`Not a #rrggbb colour: ${hex}`);
+          const row = rows.find((r) => (r.querySelector('.b-fld-lab') || {}).textContent === `${id} box`);
+          const input = row && row.querySelector('input[type="color"]');
+          if (!input) throw new Error(`No box "${id}" on ${TK}`);
+          input.value = hex; fire(input, 'input');
+        }
+        return Object.fromEntries((T.boxes || []).map((b) => [b.id, b.fillColour]));
+      },
+
+      /**
+       * A full-picture panel's zoom and offset, set and laid out exactly as
+       * the zoom slider and a drag leave them -- layout() clamps the offset to
+       * what the image allows. Returns where the image now sits.
+       */
+      placeArt(panelId, { zoom = 1, offsetX = 0, offsetY = 0 } = {}) {
+        panelOf(panelId);
+        const s = state.get(panelId);
+        if (!s || s.demo) throw new Error(`${panelId} holds no artwork to place`);
+        s.zoom = Math.max(1, Math.min(maxZoomFor(panelId), Number(zoom) || 1));
+        s.ox = Number(offsetX) || 0; s.oy = Number(offsetY) || 0;
+        layout(panelId);
+        if (selected === panelId) syncPanel();
+        refresh();
+        return { zoom: s.zoom, offsetX: s.ox, offsetY: s.oy, image: imageRect(panelId), panel: panelRectOf(panelId),
+          natW: s.natW, natH: s.natH, variant: variantOf(s) };
+      },
     });
   }
 

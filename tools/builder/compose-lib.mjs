@@ -609,7 +609,7 @@ const baseId = (id) => String(id || '').replace(/^drafts\./, '');
 export function duplicateCheck({ title, category, products }) {
   const t = norm(title);
   const bare = productSlug(title);
-  const suffix = category === 'comic-book-covers' ? '-cover' : null;
+  const suffix = (CATEGORY_CONVENTIONS[category] || {}).suffix || null;
   const view = (p) => ({ id: baseId(p._id), title: p.title, slug: p.slug, category: p.category, draft: String(p._id).startsWith('drafts.') });
   const replaceWith = (p, why) => ({
     ok: false, bare, slug: null, conflict: view(p),
@@ -652,6 +652,26 @@ export const COVER_TEMPLATES = Object.freeze({
   tags: [],
 });
 
+/* The same for icons, read off the 187 icons that carry it (the other 57 are
+   studio-made and empty -- the gap again): 176 share this description, 182
+   this meta title, 176 this meta description; accent #FFF200 on all 187. */
+export const ICON_TEMPLATES = Object.freeze({
+  description: (t) => `${t} transformed into a striking pop-art comic icon. Bold graphic portrait with vivid primary `
+    + 'colours and clean comic-book lines. Available as poster print, standard canvas, or gallery canvas.',
+  metaTitle: (t) => `${t} | Comic Icon Art UK`,
+  metaDescription: (t) => `${t} immortalised in bold comic book icon art. Pop culture canvas print, framed print or poster `
+    + 'in 3 sizes from £9.99. Made to order in the UK. Free P&P.',
+  accentColor: '#FFF200',
+  featured: false,
+  tags: [],
+});
+
+/** Copy templates and slug suffix per category. A category not here gets neither. */
+export const CATEGORY_CONVENTIONS = Object.freeze({
+  'comic-book-covers': { templates: COVER_TEMPLATES, suffix: '-cover' },
+  'comic-book-icons': { templates: ICON_TEMPLATES, suffix: '-icon' },
+});
+
 export const COPY_COLUMNS = Object.freeze({ description: 'Description', metaTitle: 'SEO title', metaDescription: 'SEO description' });
 
 /**
@@ -669,18 +689,19 @@ export const COPY_COLUMNS = Object.freeze({ description: 'Description', metaTitl
 export function copyPatch({ row, title, category, products }) {
   const set = {}, setIfMissing = {}, sources = {};
   const sheet = (k) => String(row[COPY_COLUMNS[k]] ?? '').trim();
-  const covers = category === 'comic-book-covers';
+  const conv = CATEGORY_CONVENTIONS[category] || null;
+  const tpl = conv && conv.templates;
   const put = (field, value, source) => { (source === 'sheet' ? set : setIfMissing)[field] = value; sources[field] = source; };
   if (sheet('description')) put('description', sheet('description'), 'sheet');
-  else if (covers) put('description', COVER_TEMPLATES.description(title), 'template');
+  else if (tpl) put('description', tpl.description(title), 'template');
   for (const k of ['metaTitle', 'metaDescription']) {
     if (sheet(k)) put(`seo.${k}`, sheet(k), 'sheet');
-    else if (covers) put(`seo.${k}`, COVER_TEMPLATES[k](title), 'template');
+    else if (tpl) put(`seo.${k}`, tpl[k](title), 'template');
   }
-  if (covers) {
-    put('accentColor', COVER_TEMPLATES.accentColor, 'category');
-    put('featured', COVER_TEMPLATES.featured, 'category');
-    put('tags', COVER_TEMPLATES.tags, 'category');
+  if (tpl) {
+    put('accentColor', tpl.accentColor, 'category');
+    put('featured', tpl.featured, 'category');
+    put('tags', tpl.tags, 'category');
     const orders = products.filter((p) => p.category === category && Number.isFinite(p.sortOrder)).map((p) => p.sortOrder);
     put('sortOrder', (orders.length ? Math.max(...orders) : 0) + 1, 'category');
   }
@@ -757,14 +778,14 @@ export async function waitForRender({ getDraft, before, sceneId, timeoutMs = REN
 /* --------------------------------------------------------------- dry run */
 
 /** What --save --dry-run prints for a row: exactly what would be sent. */
-export function dryRunReport({ row, svg, recipe, uploads, route = null }) {
+export function dryRunReport({ row, svg, recipe, uploads, route = null, title = row.Cover }) {
   const create = route && route.mode === 'create';
   const productId = create ? null : ((route && route.productId) || row['Product ID']);
-  const fields = saveFields({ productId, title: row.Cover, svg, recipe });
+  const fields = saveFields({ productId, title, svg, recipe });
   return {
     mode: create ? 'create' : 'replace',
     productId,
-    cover: row.Cover,
+    cover: title,
     title: (recipe.text || []).find((t) => t.id === 'title')?.value ?? '',
     style: 'classic',
     uploads: Object.entries(uploadKeys(recipe)).map(([panel, key]) => ({
@@ -777,4 +798,310 @@ export function dryRunReport({ row, svg, recipe, uploads, route = null }) {
     recipeBytes: Buffer.byteLength(fields.find(([k]) => k === 'recipe')[1]),
     fields: fields.map(([k]) => k),
   };
+}
+
+/* ================================================================== icons */
+
+/*
+ * The second kind compose lays out: Comic Icons, from the Icons tab of the
+ * refresh sheet. Same pipeline as covers -- the real studio builder, driven
+ * through window.__cscStudio -- with its own sheet, artwork rule, placement
+ * and colours. Covers are the default kind and none of this touches them.
+ */
+export const KINDS = Object.freeze({
+  covers: {
+    label: 'covers', csv: null, artRoot: DEFAULT_ART_ROOT, columns: REQUIRED_COLUMNS, titleColumn: 'Cover',
+  },
+  icons: {
+    label: 'icons',
+    csv: 'C:\\Users\\chris\\Documents\\Comic Strip Canvas\\Comic Icons\\icons-refresh.csv',
+    artRoot: 'C:\\Users\\chris\\Documents\\Comic Strip Canvas\\Comic Icons',
+    columns: ['Subject', 'Status', 'Approved', 'Orientation', 'Quote', 'Attribution', 'Source / notes',
+      'Artwork in folder', 'Quote box colour', 'Attribution box colour', 'Zoom', 'OffsetX', 'OffsetY', 'Slug', 'Product ID'],
+    titleColumn: 'Subject',
+  },
+});
+
+export function kindOf(name) {
+  const k = String(name || 'covers').trim().toLowerCase();
+  if (!KINDS[k]) throw new Error(`--kind takes ${Object.keys(KINDS).join(' or ')}, not "${name}"`);
+  return k;
+}
+
+/** A sheet of either kind: covers keep exactly the check they always had. */
+export function readKindSheet(text, kind = 'covers') {
+  if (kind === 'covers') return readSheet(text);
+  const [head, ...body] = parseCsv(text);
+  if (!head) throw new Error('The CSV is empty');
+  const headers = head.map((h) => cleanCell(h).trim());
+  const missing = KINDS[kind].columns.filter((c) => !headers.includes(c));
+  if (missing.length) throw new Error(`The ${kind} CSV has no column${missing.length > 1 ? 's' : ''} ${missing.join(', ')}`);
+  return body.map((cells, i) => {
+    const row = { _line: i + 2 };
+    headers.forEach((h, k) => { row[h] = cleanCell(cells[k] ?? ''); });
+    return row;
+  });
+}
+
+/** The product title a row would create: Cover for covers, Subject for icons. */
+export const titleOf = (row, kind = 'covers') => String(row[KINDS[kind].titleColumn] ?? '').trim();
+
+export const ICON_TEMPLATE_FOR = Object.freeze({ portrait: 'icon-portrait', landscape: 'icon-landscape' });
+
+export function iconTemplateFor(orientation) {
+  const t = ICON_TEMPLATE_FOR[String(orientation || '').trim().toLowerCase()];
+  if (!t) throw new Error(`Orientation "${orientation}" is not portrait or landscape`);
+  return t;
+}
+
+/**
+ * "ben-stokes.png (2391×3600)" -> ben-stokes.png. The single named file, the
+ * full picture: no cut-out, and more than one file is a question for the
+ * sheet, not something to guess.
+ */
+export function parseIconArtCell(cell) {
+  const raw = String(cell ?? '').trim();
+  const files = [], unreadable = [];
+  for (const part of raw.split('+').map((p) => p.trim()).filter(Boolean)) {
+    const m = IMAGE_NAME.exec(part);
+    if (m) files.push(m[1].trim()); else unreadable.push(part);
+  }
+  let problem = null;
+  if (!files.length) problem = `no artwork file named ("${raw || 'empty'}")`;
+  else if (files.length > 1) problem = `more than one file named (${files.join(', ')}) — an icon takes one full picture`;
+  else if (unreadable.length) problem = `"${unreadable.join('", "')}" is not a file name`;
+  return { file: files[0] || null, problem };
+}
+
+export function resolveIconArt(row, artRoot, exists = fs.existsSync) {
+  const subject = titleOf(row, 'icons');
+  if (!subject) throw new Error('the row has no Subject (the artwork folder)');
+  const { file, problem } = parseIconArtCell(row['Artwork in folder']);
+  if (problem) throw new Error(problem);
+  const p = path.join(artRoot, subject, file);
+  if (!exists(p)) throw new Error(`${file} is not in ${path.join(artRoot, subject)}`);
+  return { path: p, file };
+}
+
+/**
+ * The two speech boxes' words. A blank quote is refused loudly -- the box
+ * would print empty -- and so is a blank attribution, which is the other
+ * speech box and would print empty the same way.
+ */
+export function iconText(row) {
+  const quote = String(row.Quote ?? '').trim(), attribution = String(row.Attribution ?? '').trim();
+  if (!quote) throw new Error('refused: Quote is blank — an icon is never printed with an empty speech box');
+  if (!attribution) throw new Error('refused: Attribution is blank — an icon is never printed with an empty speech box');
+  return { quote, attribution };
+}
+
+/* ---------------------------------------------------------- icon colours */
+
+/*
+ * Measured from the 244 retained icon scenes (studio/<id>/classic/scene.json):
+ * 242 fill pairs are unique -- the boxes were coloured per artwork -- and the
+ * only pair used more than once is the template's own, quote #3941A4 and
+ * attribution #71BCDB (twice). "auto" is that pair: the most used, as asked,
+ * which also means the template default. Text was white on a black key line
+ * in all 244.
+ */
+export const ICON_AUTO_BOXES = Object.freeze({ quote: '#3941a4', attribution: '#71bcdb' });
+export const ICON_TEXT_MIN_CONTRAST = 4.5;
+
+export function parseBoxColour(cell) {
+  const v = String(cell ?? '').trim();
+  if (!v || /^auto$/i.test(v)) return { mode: 'auto' };
+  if (/^palette$/i.test(v)) return { mode: 'palette' };
+  if (/^#?[0-9a-f]{6}$/i.test(v)) return { mode: 'hex', value: `#${v.replace(/^#/, '').toLowerCase()}` };
+  throw new Error(`box colour "${v}" is not auto, palette or a #rrggbb hex`);
+}
+
+/**
+ * Black or white, whichever reaches 4.5:1 on the fill. Both do on mid-dark
+ * fills; then white, which is what all 244 retained icons use. Neither does
+ * on a few mid tones; then the stronger of the two, flagged.
+ */
+export function iconTextColour(fill) {
+  const w = contrastRatio('#ffffff', fill), b = contrastRatio('#000000', fill);
+  const hex = w >= ICON_TEXT_MIN_CONTRAST || w >= b ? '#ffffff' : '#000000';
+  const contrast = hex === '#ffffff' ? w : b;
+  return { hex, keyLine: keyLineFor(hex), contrast: Math.round(contrast * 100) / 100, ok: contrast >= ICON_TEXT_MIN_CONTRAST };
+}
+
+/** Both boxes' fills and text colours for a row. */
+export function iconColours(row, slug) {
+  const want = { quote: parseBoxColour(row['Quote box colour']), attribution: parseBoxColour(row['Attribution box colour']) };
+  const n = COMIC_PALETTE.length;
+  const out = {};
+  for (const id of ['quote', 'attribution']) {
+    const w = want[id];
+    let fill, name = null;
+    if (w.mode === 'hex') fill = w.value;
+    else if (w.mode === 'auto') fill = ICON_AUTO_BOXES[id];
+    else {
+      /* Stable by slug; the attribution never repeats the quote's colour. */
+      let i = slugHash(`${slug}:${id}`) % n;
+      if (id === 'attribution' && out.quote && out.quote.mode === 'palette' && COMIC_PALETTE[i].hex === out.quote.fill) i = (i + 1) % n;
+      ({ hex: fill, name } = COMIC_PALETTE[i]);
+    }
+    out[id] = { mode: w.mode, fill, name, text: iconTextColour(fill) };
+  }
+  return out;
+}
+
+/* -------------------------------------------------------- icon placement */
+
+/*
+ * Defaults measured from the 244 retained icon scenes, at their saved canvas
+ * (4800x7200 portrait, 7200x4800 landscape -- the largest size, which the
+ * studio opens on):
+ *
+ *   zoom 1 and no image offset in 243 of 244 (the art is made at canvas size,
+ *   so at zoom 1 there is nothing to pan); the boxes moved to the BOTTOM in
+ *   118/137 portraits and 78/107 landscapes, the template's top position kept
+ *   in the rest; moved together (one vector) in 133/134 moved portraits.
+ *   Median of the moved-down placements, as a fraction of the canvas:
+ *     portrait   dx -0.333 W, dy +0.803 H
+ *     landscape  dx +0.544 W, dy +0.722 H
+ */
+export const ICON_DEFAULTS = Object.freeze({
+  zoom: 1,
+  boxes: Object.freeze({
+    'icon-portrait': Object.freeze({ x: -0.333, y: 0.803 }),
+    'icon-landscape': Object.freeze({ x: 0.544, y: 0.722 }),
+  }),
+});
+/* The studio's own box margin (BOX_SAFE_FRACTION in product-builder.js). */
+export const ICON_SAFE = 0.02;
+/* Clearance kept round a face: this share of the face's larger side. */
+export const ICON_FACE_MARGIN = 0.12;
+/* A box move stops looking for more room once it has this much. */
+export const ICON_CLEARANCE_CAP = 0.12;
+/* A fitted quote below this share of the template's base size is too long. */
+export const ICON_SMALL_TEXT = 0.7;
+
+const rectGap = (a, b) => {
+  const dx = Math.max(0, Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w));
+  const dy = Math.max(0, Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h));
+  return Math.hypot(dx, dy);
+};
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+/** The image's rect on the canvas at a zoom and offset -- layout()'s own arithmetic. */
+export function iconImageRect({ natW, natH, panel, zoom = 1, ox = 0, oy = 0 }) {
+  const base = Math.max(panel.width / natW, panel.height / natH);
+  const w = natW * base * zoom, h = natH * base * zoom;
+  const mx = Math.max(0, (w - panel.width) / 2), my = Math.max(0, (h - panel.height) / 2);
+  const cx = Math.max(-mx, Math.min(mx, ox)), cy = Math.max(-my, Math.min(my, oy));
+  return { x: panel.x + (panel.width - w) / 2 + cx, y: panel.y + (panel.height - h) / 2 + cy, w, h, mx, my, ox: cx, oy: cy };
+}
+
+/** The faces worth keeping clear, in canvas units, each grown by its margin. */
+export function facesOnCanvas(faces, img, natW, natH, margin = ICON_FACE_MARGIN) {
+  const k = img.w / natW;
+  return (faces || []).map((f) => {
+    const w = f.w * k, h = f.h * (img.h / natH), m = margin * Math.max(w, h);
+    return { x: img.x + f.x * k - m, y: img.y + f.y * (img.h / natH) - m, w: w + 2 * m, h: h + 2 * m };
+  });
+}
+
+/** Faces to plan around: every face at least 40% the height of the largest. */
+export function faceSet(detected) {
+  const all = (detected && detected.faces) || [];
+  if (!all.length) return [];
+  const top = Math.max(...all.map((f) => f.h));
+  return all.filter((f) => f.h >= 0.4 * top);
+}
+
+/**
+ * Where the art sits and where the boxes go.
+ *
+ *   override  the sheet's Zoom / OffsetX / OffsetY: used as given; boxes at
+ *             the default layout
+ *   no-face   nothing detected: the default, flagged for review
+ *   clear     the default already keeps every face clear of both boxes
+ *   panned    (a) a pan within the range the image allows clears them
+ *   boxes-moved (b) the two boxes, moved TOGETHER, clear them -- the
+ *             clearest place inside the safe margin, kept no further from
+ *             the default than it needs to be
+ *   needs-placement (c) neither does
+ *
+ * boxes are the two box rects as laid out at the default, in canvas units.
+ * Pure arithmetic: the page applies the answer through the hook.
+ */
+export function planIconPlacement({ natW, natH, panel, canvas, boxes, faces, overrides = {}, steps = 24 }) {
+  const zoom = overrides.zoom ?? ICON_DEFAULTS.zoom;
+  if (overrides.zoom != null || overrides.offsetX != null || overrides.offsetY != null) {
+    const img = iconImageRect({ natW, natH, panel, zoom, ox: overrides.offsetX ?? 0, oy: overrides.offsetY ?? 0 });
+    return { status: 'override', zoom, offsetX: img.ox, offsetY: img.oy, shift: { x: 0, y: 0 }, reason: 'Zoom / OffsetX / OffsetY from the sheet' };
+  }
+  const base = { status: null, zoom, offsetX: 0, offsetY: 0, shift: { x: 0, y: 0 } };
+  if (!faces || !faces.length) return { ...base, status: 'no-face', reason: 'no face found — default kept, check by eye' };
+
+  const clearOf = (img, shift) => {
+    const fr = facesOnCanvas(faces, img, natW, natH);
+    const moved = boxes.map((b) => ({ x: b.x + shift.x, y: b.y + shift.y, w: b.w, h: b.h }));
+    const hit = fr.some((f) => moved.some((b) => overlaps(f, b)));
+    const gap = Math.min(...fr.flatMap((f) => moved.map((b) => rectGap(f, b))));
+    return { hit, gap };
+  };
+  const img0 = iconImageRect({ natW, natH, panel, zoom });
+  const at0 = clearOf(img0, base.shift);
+  if (!at0.hit) return { ...base, status: 'clear', clearance: Math.round(at0.gap), reason: 'the default keeps the face clear' };
+
+  /* (a) pan, within what layout() allows at this zoom, least movement first. */
+  if (img0.mx > 0 || img0.my > 0) {
+    let best = null;
+    for (let i = 0; i <= steps; i++) {
+      for (let j = 0; j <= steps; j++) {
+        const ox = img0.mx ? -img0.mx + (2 * img0.mx * i) / steps : 0;
+        const oy = img0.my ? -img0.my + (2 * img0.my * j) / steps : 0;
+        const img = iconImageRect({ natW, natH, panel, zoom, ox, oy });
+        const c = clearOf(img, base.shift);
+        if (c.hit) continue;
+        const cost = Math.hypot(ox, oy);
+        if (!best || cost < best.cost) best = { ox, oy, cost, gap: c.gap };
+      }
+    }
+    if (best) {
+      return { ...base, status: 'panned', offsetX: best.ox, offsetY: best.oy, clearance: Math.round(best.gap),
+        reason: `panned ${Math.round(best.ox)}, ${Math.round(best.oy)} (range ±${Math.round(img0.mx)}, ±${Math.round(img0.my)})` };
+    }
+  }
+
+  /* (b) both boxes together, anywhere their union stays inside the margin. */
+  const W = canvas.width, H = canvas.height, sx = ICON_SAFE * W, sy = ICON_SAFE * H;
+  const u = {
+    x0: Math.min(...boxes.map((b) => b.x)), y0: Math.min(...boxes.map((b) => b.y)),
+    x1: Math.max(...boxes.map((b) => b.x + b.w)), y1: Math.max(...boxes.map((b) => b.y + b.h)),
+  };
+  const lo = { x: sx - u.x0, y: sy - u.y0 }, hi = { x: W - sx - u.x1, y: H - sy - u.y1 };
+  const cap = ICON_CLEARANCE_CAP * Math.min(W, H);
+  let best = null;
+  if (lo.x <= hi.x && lo.y <= hi.y) {
+    for (let i = 0; i <= steps; i++) {
+      for (let j = 0; j <= steps; j++) {
+        const shift = { x: lo.x + ((hi.x - lo.x) * i) / steps, y: lo.y + ((hi.y - lo.y) * j) / steps };
+        const c = clearOf(img0, shift);
+        if (c.hit) continue;
+        const score = Math.min(c.gap, cap), dist = Math.hypot(shift.x, shift.y);
+        if (!best || score > best.score + 1e-6 || (Math.abs(score - best.score) <= 1e-6 && dist < best.dist)) {
+          best = { shift, score, dist, gap: c.gap };
+        }
+      }
+    }
+  }
+  if (best) {
+    return { ...base, status: 'boxes-moved', shift: { x: Math.round(best.shift.x), y: Math.round(best.shift.y) }, clearance: Math.round(best.gap),
+      reason: `panning cannot clear the face (range ±${Math.round(img0.mx)}, ±${Math.round(img0.my)}); boxes moved together by `
+        + `${Math.round(best.shift.x)}, ${Math.round(best.shift.y)}` };
+  }
+  return { ...base, status: 'needs-placement',
+    reason: `no pan (range ±${Math.round(img0.mx)}, ±${Math.round(img0.my)}) and no box position inside the ${ICON_SAFE * 100}% margin clears the face` };
+}
+
+/** Quotes fitted below 70% of the template's base size, for the run log. */
+export function smallText(texts, threshold = ICON_SMALL_TEXT) {
+  return (texts || []).filter((t) => t.base && t.resolved / t.base < threshold)
+    .map((t) => ({ id: t.id, resolved: t.resolved, base: Math.round(t.base * 10) / 10, share: Math.round((t.resolved / t.base) * 100) / 100, lines: t.lines }));
 }

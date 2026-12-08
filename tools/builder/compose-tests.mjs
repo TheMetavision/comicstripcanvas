@@ -27,6 +27,8 @@ import {
   parseOverrides, planRows, previouslyReplaced, readRunLogs, saveFields, postSave, renderLanded,
   renderMarks, waitForRender, reasonFrom, uploadKeys, dryRunReport,
   routeRow, idsFileFor, readIds, appendId, createdIds, duplicateCheck, copyPatch, COVER_TEMPLATES, studioSaveCreates,
+  kindOf, readKindSheet, titleOf, iconTemplateFor, parseIconArtCell, iconText, parseBoxColour, iconColours, iconTextColour,
+  ICON_AUTO_BOXES, planIconPlacement, faceSet, smallText, ICON_DEFAULTS, ICON_TEMPLATES,
 } from './compose-lib.mjs';
 import {
   REPO, DIST, startServer, launch, openStudio, main, checkBuild, detectFace,
@@ -317,6 +319,86 @@ say('\n5b. create or replace: routing, ids file, duplicates, the create request,
   ok(dr.mode === 'create' && dr.productId === null && dr.fields.join() === 'title,sceneSvg,recipe,upload:art', 'dryRunReport: a create, its fields');
 }
 
+/* ───────────────────────────────────────────── 5c. icons, no browser */
+say('\n5c. icons: kind routing, the sheet, words, colours, placement order');
+{
+  ok(kindOf() === 'covers' && kindOf('Icons') === 'icons', 'covers is the default kind; --kind icons is recognised');
+  ok(throws(() => kindOf('strips'), /covers or icons/), 'an unknown kind is refused');
+  const coverCsv = 'Cover,Status,Approved,Caption 1,Caption 2,Issue date,Artwork in folder,Title,Masthead,Issue no.,Page count,Launch,Price,Burst colour,Slug,Product ID\n'
+    + 'Che,Art ready,TRUE,a,b,c,x-cutout.png,T,M,1,P,L,4.99,auto,che,P1\n';
+  ok(JSON.stringify(readKindSheet(coverCsv, 'covers')) === JSON.stringify(readSheet(coverCsv)), 'covers read exactly as before (readSheet)');
+  ok(throws(() => readKindSheet(coverCsv, 'icons'), /icons CSV has no columns Subject/), 'a cover sheet given as icons is refused by its headers');
+  const iconHead = 'Subject,Status,Approved,Orientation,Quote,Attribution,Source / notes,Artwork in folder,Quote box colour,Attribution box colour,Zoom,OffsetX,OffsetY,Slug,Product ID';
+  const irows = readKindSheet(`${iconHead}\nBen Stokes,Art ready,TRUE,portrait,I never gave up.,— Ben Stokes,n,ben-stokes.png (2391×3600),auto,auto,,,,ben-stokes,\n`, 'icons');
+  ok(irows[0].Subject === 'Ben Stokes' && titleOf(irows[0], 'icons') === 'Ben Stokes' && titleOf({ Cover: 'Che' }) === 'Che', 'the icon sheet reads by header; the title is Subject (Cover for covers)');
+  ok(iconTemplateFor('portrait') === 'icon-portrait' && iconTemplateFor(' Landscape ') === 'icon-landscape', 'orientation → icon-portrait / icon-landscape');
+  ok(throws(() => iconTemplateFor('square'), /not portrait or landscape/), 'any other orientation is refused');
+  ok(parseIconArtCell('ben-stokes.png (2391×3600)').file === 'ben-stokes.png', 'the art cell: the single named file, note dropped');
+  ok(/more than one file/.test(parseIconArtCell('a.png + b-cutout.png').problem), 'two files named: refused (one full picture, no cut-out)');
+  ok(throws(() => iconText({ Quote: '  ', Attribution: '— X' }), /Quote is blank/), 'a blank Quote is refused');
+  ok(throws(() => iconText({ Quote: 'Hi', Attribution: '' }), /Attribution is blank/), 'and a blank Attribution (the other speech box)');
+  ok(iconText({ Quote: ' Hi ', Attribution: ' — X ' }).quote === 'Hi', 'words are trimmed');
+
+  /* Colours. */
+  ok(parseBoxColour('').mode === 'auto' && parseBoxColour('AUTO').mode === 'auto' && parseBoxColour('palette').mode === 'palette'
+    && parseBoxColour('3366CC').value === '#3366cc', 'box colour: blank/auto, palette, hex (with or without #)');
+  ok(throws(() => parseBoxColour('blue'), /not auto, palette/), 'anything else is refused');
+  const auto = iconColours({ 'Quote box colour': 'auto', 'Attribution box colour': '' }, 'x');
+  ok(auto.quote.fill === ICON_AUTO_BOXES.quote && auto.attribution.fill === ICON_AUTO_BOXES.attribution, 'auto = the measured most-used pair');
+  const pal1 = iconColours({ 'Quote box colour': 'palette', 'Attribution box colour': 'palette' }, 'led-zeppelin');
+  const pal2 = iconColours({ 'Quote box colour': 'palette', 'Attribution box colour': 'palette' }, 'led-zeppelin');
+  ok(JSON.stringify(pal1) === JSON.stringify(pal2) && COMIC_PALETTE.some((c) => c.hex === pal1.quote.fill), 'palette: from the cover palette, stable by slug');
+  ok(pal1.quote.fill !== pal1.attribution.fill, 'and the two boxes never share a colour');
+  const slugsSeen = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((s) => iconColours({ 'Quote box colour': 'palette', 'Attribution box colour': 'palette' }, s).quote.fill));
+  ok(slugsSeen.size > 1, 'and varies across slugs', [...slugsSeen].join(' '));
+  ok(iconColours({ 'Quote box colour': '#112233', 'Attribution box colour': 'auto' }, 'x').quote.fill === '#112233', 'a hex overrides');
+  const dark = iconTextColour('#3941a4'), light = iconTextColour('#fff200'), mid = iconTextColour('#71bcdb');
+  ok(dark.hex === '#ffffff' && dark.keyLine === '#000000' && dark.contrast >= 4.5, 'white on a dark fill (≥4.5:1), black key line', dark.contrast);
+  ok(light.hex === '#000000' && light.keyLine === '#ffffff' && light.contrast >= 4.5, 'black on yellow, white key line', light.contrast);
+  ok(mid.hex === '#000000' && mid.ok, 'black on the light-blue attribution fill (white is under 4.5:1 there)', `${contrastRatio('#ffffff', '#71bcdb').toFixed(2)} vs ${mid.contrast}`);
+  const both = iconTextColour('#000080');
+  ok(both.hex === '#ffffff', 'both pass: white, as every retained icon uses');
+  const neither = iconTextColour('#808080');
+  ok(!neither.ok || neither.contrast >= 4.5, 'a fill where neither reaches 4.5:1 is flagged, not hidden', `${neither.hex} ${neither.contrast}`);
+
+  /* Placement: default → pan → move boxes → needs placement. */
+  const canvas = { width: 4800, height: 7200 }, panel = { x: 0, y: 0, width: 4800, height: 7200 };
+  const boxes = [{ x: 279, y: 6150, w: 2705, h: 640 }, { x: 604, y: 6560, w: 1640, h: 400 }];
+  const P = (o) => planIconPlacement({ natW: 2400, natH: 3600, panel, canvas, boxes, ...o });
+  ok(P({ faces: [] }).status === 'no-face', 'no face: the default, flagged for review');
+  ok(P({ faces: [{ x: 1200, y: 300, w: 400, h: 500 }] }).status === 'clear', 'a face away from the boxes: the default stands');
+  const under = [{ x: 400, y: 3050, w: 400, h: 400 }];   // canvas 800..1600, 6100..6900: under the boxes
+  const moved = P({ faces: under });
+  ok(moved.status === 'boxes-moved' && (moved.shift.x || moved.shift.y), 'no pan range (art at canvas shape): the boxes move', moved.reason);
+  ok(moved.offsetX === 0 && moved.offsetY === 0, 'and the art stays put');
+  const after = boxes.map((b) => ({ x: b.x + moved.shift.x, y: b.y + moved.shift.y, w: b.w, h: b.h }));
+  ok(after.every((b) => b.x >= 0.02 * 4800 - 0.5 && b.y >= 0.02 * 7200 - 0.5 && b.x + b.w <= 4800 * 0.98 + 0.5 && b.y + b.h <= 7200 * 0.98 + 0.5),
+    'inside the 2% safe margin', JSON.stringify(moved.shift));
+  ok(after[1].x - after[0].x === boxes[1].x - boxes[0].x && after[1].y - after[0].y === boxes[1].y - boxes[0].y, 'together: their layout is kept');
+  /* A wider picture can pan sideways: then panning wins over moving boxes. */
+  const wide = planIconPlacement({ natW: 3000, natH: 3600, panel, canvas, boxes, faces: [{ x: 1650, y: 3000, w: 150, h: 150 }] });
+  ok(wide.status === 'panned' && wide.shift.x === 0 && wide.shift.y === 0 && wide.offsetX !== 0, 'where the image allows a pan that clears it, it pans and leaves the boxes', wide.reason);
+  const everywhere = P({ faces: [{ x: 0, y: 0, w: 2400, h: 3600 }] });
+  ok(everywhere.status === 'needs-placement', 'a face that fills the picture: NEEDS PLACEMENT', everywhere.reason);
+  const over = P({ faces: under, overrides: { zoom: 1.2, offsetX: 50 } });
+  ok(over.status === 'override' && over.zoom === 1.2 && over.offsetX === 50 && over.shift.x === 0, 'Zoom / OffsetX / OffsetY in the sheet override everything');
+  ok(faceSet({ faces: [{ h: 500 }, { h: 300 }, { h: 100 }] }).length === 2, 'faces under 40% of the largest are ignored');
+  const st = smallText([{ id: 'quote', base: 208.3, resolved: 129, lines: 2 }, { id: 'quote', base: 208.3, resolved: 173, lines: 1 }]);
+  ok(st.length === 1 && st[0].share === 0.62, 'a quote fitted under 70% of its base size is reported', JSON.stringify(st));
+  ok(ICON_DEFAULTS.zoom === 1 && ICON_DEFAULTS.boxes['icon-portrait'].y === 0.803, 'defaults are the measured ones (zoom 1, boxes to the bottom)');
+
+  /* Duplicates and copy for icons. */
+  const cat = [{ _id: 'S1', title: 'Ghostbusters', slug: 'ghostbusters', category: 'comic-book-strips' },
+    { _id: 'C9', title: 'Freddy Krueger', slug: 'freddy-krueger', category: 'comic-book-covers' }];
+  ok(duplicateCheck({ title: 'Ghostbusters', category: 'comic-book-icons', products: cat }).slug === 'ghostbusters-icon', 'an icon sharing a strip\'s title gets -icon');
+  ok(duplicateCheck({ title: 'Freddy Krueger', category: 'comic-book-icons', products: cat }).slug === 'freddy-krueger-icon', 'and a cover\'s');
+  ok(duplicateCheck({ title: 'Bob Marley', category: 'comic-book-covers', products: [{ _id: 'I', title: 'Bob Marley', slug: 'bob-marley-icon', category: 'comic-book-icons' }] }).slug === 'bob-marley-cover',
+    'covers keep -cover');
+  const icopy = copyPatch({ row: {}, title: 'Ben Stokes', category: 'comic-book-icons', products: [{ category: 'comic-book-icons', sortOrder: 333 }] });
+  ok(icopy.setIfMissing.description === ICON_TEMPLATES.description('Ben Stokes') && icopy.setIfMissing['seo.metaTitle'] === 'Ben Stokes | Comic Icon Art UK'
+    && icopy.setIfMissing.accentColor === '#FFF200' && icopy.setIfMissing.sortOrder === 334, 'a new icon gets the icons\' templates and the next sortOrder');
+}
+
 /* ───────────────────────────────────────────── 6. the render */
 say('\n6. waiting for the render');
 {
@@ -572,7 +654,7 @@ if (buildOk) {
     {
       const studio = await openStudio(browser, server.origin);
       const members = await studio.page.evaluate(() => Object.keys(window.__cscStudio || {}).sort().join(','));
-      ok(members === 'exportDesign,fieldOutline,fitSubject,placeFile,sampleColours,setBg,setText,template,textColours',
+      ok(members === 'boxColours,exportDesign,fieldOutline,fitSubject,iconLayout,moveBoxes,placeArt,placeFile,sampleColours,setBg,setText,template,textColours',
         'studio mode exposes the hook', members);
       ok(await studio.page.evaluate(() => Object.isFrozen(window.__cscStudio)), 'and it is frozen');
       await studio.context.close();
@@ -983,6 +1065,67 @@ if (buildOk) {
         } finally {
           await fakeSite.close();
         }
+
+        /* ─────────────────────────────── 12. icons, through main() */
+        say('\n12. --kind icons: template by orientation, words, colours, boxes moved as a linked drag, refusals');
+        const iroot = path.join(TMP, 'icons');
+        const opaque = async (file, w, h) => {
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+            <rect width="${w}" height="${h}" fill="#3a6ea5"/><ellipse cx="${w / 2}" cy="${h / 3}" rx="${w / 6}" ry="${h / 7}" fill="#e8b48a"/></svg>`))
+            .png().toFile(file);
+        };
+        await opaque(path.join(iroot, 'Under One', 'under.png'), 1200, 1800);
+        await opaque(path.join(iroot, 'Clear One', 'clear.png'), 1200, 1800);
+        await opaque(path.join(iroot, 'Land One', 'land.png'), 1800, 1200);
+        await opaque(path.join(iroot, 'Blank One', 'blank.png'), 1200, 1800);
+        const iconHead = 'Subject,Status,Approved,Orientation,Quote,Attribution,Source / notes,Artwork in folder,Quote box colour,Attribution box colour,Zoom,OffsetX,OffsetY,Slug,Product ID';
+        const icsv = path.join(TMP, 'icons.csv');
+        fs.writeFileSync(icsv, [iconHead,
+          'Under One,Art ready,FALSE,portrait,Same words here.,— Someone,,under.png (1200×1800),auto,auto,,,,icon-under,',
+          'Clear One,Art ready,FALSE,portrait,Same words here.,— Someone,,clear.png,auto,auto,,,,icon-clear,',
+          'Land One,Art ready,FALSE,landscape,Sideways.,— Someone Else,,land.png,palette,#fff200,,,,icon-land,',
+          'Blank One,Art ready,FALSE,portrait,,,,blank.png,auto,auto,,,,icon-blank,',
+        ].join('\n'));
+        /* Faces by file, in each image's own pixels: under the default boxes
+           (canvas ~800-1600 x 6100-6900 at 4x), well clear of them, and clear
+           on the landscape. */
+        const faceFor = (file) => ({
+          'under.png': { face: { x: 200, y: 1525, w: 200, h: 200, score: 0.9 }, faces: [{ x: 200, y: 1525, w: 200, h: 200, score: 0.9 }] },
+          'clear.png': { face: { x: 450, y: 200, w: 300, h: 360, score: 0.9 }, faces: [{ x: 450, y: 200, w: 300, h: 360, score: 0.9 }] },
+          'land.png': { face: { x: 300, y: 150, w: 260, h: 300, score: 0.9 }, faces: [{ x: 300, y: 150, w: 260, h: 300, score: 0.9 }] },
+        })[path.basename(file)] || { face: null, faces: [] };
+        const iout = path.join(TMP, 'out-icons', 'run1');
+        const icons = await main(['--kind', 'icons', '--csv', icsv, '--art-root', iroot, '--out', iout], { log: quiet, fetchImpl, findFace: faceFor });
+        const by = (s) => icons.rows.find((r) => r.slug === s);
+        const rcp = (s) => JSON.parse(fs.readFileSync(path.join(iout, `${s}.recipe.json`), 'utf8'));
+        const [u, c, l, b] = ['icon-under', 'icon-clear', 'icon-land', 'icon-blank'].map(by);
+        ok(rcp('icon-under').template === 'icon-portrait' && rcp('icon-land').template === 'icon-landscape', 'orientation picks the template');
+        ok(b.result === 'refused' && /Quote is blank/.test(b.detail) && !fs.existsSync(path.join(iout, 'icon-blank.png')), 'a blank quote is refused; nothing is built or printed', b.detail);
+        ok(c.result === 'ok' && c.placement === 'clear', 'a face clear of the default boxes: kept as it is', c.detail);
+        ok(u.result === 'ok' && u.placement === 'boxes-moved' && (u.boxes.moved.x || u.boxes.moved.y), 'a face under the boxes, no room to pan: the boxes move', u.detail);
+        const ru = rcp('icon-under'), rc = rcp('icon-clear');
+        const qb = (r) => r.boxes.find((x) => x.id === 'quote').offset, ab = (r) => r.boxes.find((x) => x.id === 'attribution').offset;
+        ok(ru.boxesLinked === true && rc.boxesLinked === true, 'recipe: boxesLinked true (a linked drag, as Alan\'s were)');
+        ok(Math.abs(qb(rc).x - (-0.333 * 4800)) < 1 && Math.abs(qb(rc).y - 0.803 * 7200) < 1 && qb(rc).x === ab(rc).x && qb(rc).y === ab(rc).y,
+          'recipe: the measured default move on both boxes', JSON.stringify(qb(rc)));
+        ok(Math.abs(qb(ru).x - qb(rc).x - u.boxes.moved.x) < 1 && Math.abs(qb(ru).y - qb(rc).y - u.boxes.moved.y) < 1 && qb(ru).x === ab(ru).x && qb(ru).y === ab(ru).y,
+          'recipe: the extra move recorded on both boxes\' own offsets, together', `${JSON.stringify(qb(ru))} vs ${JSON.stringify(qb(rc))}`);
+        const tq = (r) => r.text.find((t) => t.id === 'quote');
+        ok(Math.abs(tq(ru).pos.y - tq(rc).pos.y - u.boxes.moved.y) < 1 && Math.abs(tq(ru).pos.x - tq(rc).pos.x - u.boxes.moved.x) < 1 && tq(ru).movesWithBox,
+          'and the words moved with their box', `${JSON.stringify(tq(ru).pos)} vs ${JSON.stringify(tq(rc).pos)}`);
+        ok(ru.panels[0].transform.zoom === 1 && ru.panels[0].transform.offsetX === 0 && ru.panels[0].transform.offsetY === 0, 'the art was not zoomed or panned');
+        ok(ru.boxes.find((x) => x.id === 'quote').fillColour === ICON_AUTO_BOXES.quote && tq(ru).colours[0] === '#ffffff' && tq(ru).keyLine === '#000000',
+          'auto boxes; white text on the dark quote box, black key line');
+        const ta = (r) => r.text.find((t) => t.id === 'attribution');
+        ok(ta(ru).colours[0] === '#000000' && ta(ru).keyLine === '#ffffff', 'black text on the light attribution box (4.5:1 rule)');
+        const rl = rcp('icon-land');
+        ok(COMIC_PALETTE.some((p) => p.hex === rl.boxes.find((x) => x.id === 'quote').fillColour) && rl.boxes.find((x) => x.id === 'attribution').fillColour === '#fff200'
+          && ta(rl).colours[0] === '#000000', 'landscape: palette quote box, hex attribution box, black on yellow');
+        ok(tq(ru).value === 'Same words here.' && ta(ru).value === '— Someone', 'the words are the sheet\'s');
+        ok(icons.rows.every((r) => r.result !== 'failed'), 'no failures', icons.rows.map((r) => `${r.slug}:${r.result}`).join(' '));
+        const bad = await main(['--kind', 'strips', '--csv', icsv], { log: quiet, fetchImpl, findFace: faceFor });
+        ok(bad.exitCode === 2, '--kind strips is refused before anything runs');
       } finally {
         globalThis.fetch = realFetch;
       }

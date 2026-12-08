@@ -64,6 +64,8 @@ import {
   waitForRender, dryRunReport, uploadKeys, parseTitleColour, chooseBurst, subjectHues,
   chooseTitle, keyLineFor, idsFileFor, readIds, appendId, createdIds, routeRow, duplicateCheck, copyPatch,
   studioSaveCreates, CATEGORY_FOR_TEMPLATE,
+  KINDS, kindOf, readKindSheet, titleOf, iconTemplateFor, resolveIconArt, iconText, iconColours,
+  ICON_DEFAULTS, planIconPlacement, faceSet, smallText,
 } from './compose-lib.mjs';
 import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 
@@ -79,6 +81,8 @@ const STUDIO_PAGE = '/admin/studio/?t=cover';
 /* The template STUDIO_PAGE opens, and so the category studio-save files a new
    product in. Checked against the recipe after every build. */
 const STUDIO_TEMPLATE = 'cover';
+/* The icon studio: both icon templates, switched to the row's orientation. */
+const ICON_STUDIO_PAGE = '/admin/studio/?t=icon-portrait';
 const PREVIEW_SECRET = 'compose-preview-not-a-secret';
 const PREVIEW_TALL = 1600;
 const FONT_DIR = path.join(REPO, 'tools/builder/renderer/_fonts');
@@ -94,7 +98,11 @@ const STATIC_MIME = {
 const HELP = `
 compose.mjs — lay catalogue covers out through the real studio builder
 
-  --csv <file>       the "CSC Cover Refresh Sheet" export (required)
+  --kind <k>         covers (default) or icons. Icons read the Icons tab:
+                     Subject, Orientation, Quote, Attribution, box colours
+                     (auto | palette | #hex), one full picture per row
+  --csv <file>       the sheet's export (required for covers; icons default to
+                     ${KINDS.icons.csv})
   --art-root <dir>   where each row's <Cover>\\ folder is
                      (default ${DEFAULT_ART_ROOT})
   --out <dir>        output folder (default <art-root>\\_compose\\<timestamp>)
@@ -374,6 +382,57 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
   return { ...first, title: titleChoice, svg: last.svg, recipe: last.recipe };
 }
 
+/**
+ * Build one ICON through the hook. The page does the laying out -- the
+ * template, the drop, the words and their fit, the box colours, the box move
+ * and the art's zoom and offset all go through window.__cscStudio; only the
+ * decision where things go (planIconPlacement) is made here, from what the
+ * page reports.
+ *
+ *   1. template, drop, words, colours
+ *   2. the boxes to the measured default (a linked move, as Alan's were)
+ *   3. read the boxes and the image back; plan; apply the pan or the move
+ */
+export async function buildIcon(page, { fileUrl, name, template, text, colours, overrides, faces }) {
+  const first = await page.evaluate(async (a) => {
+    const H = window.__cscStudio;
+    H.template(a.template);
+    const blob = await (await fetch(a.fileUrl)).blob();
+    const file = new File([blob], a.name, { type: a.type });
+    const placed = await H.placeFile(a.panel, file);
+    H.setText(a.text);
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    H.boxColours({ quote: a.colours.quote.fill, attribution: a.colours.attribution.fill });
+    for (const id of ['quote', 'attribution']) {
+      H.textColours(id, { colours: [a.colours[id].text.hex], keyLine: a.colours[id].text.keyLine });
+    }
+    const art = H.placeArt(a.panel, { zoom: 1, offsetX: 0, offsetY: 0 });
+    const lay0 = H.iconLayout();
+    const lay = H.moveBoxes(a.boxDefault.x * lay0.canvas.width, a.boxDefault.y * lay0.canvas.height);
+    return { placed, art, layout: lay };
+  }, {
+    panel: ART_PANEL, fileUrl, name, template, text, colours,
+    type: MIME_BY_EXT[path.extname(name).toLowerCase()] || 'image/png',
+    boxDefault: ICON_DEFAULTS.boxes[template],
+  });
+  if (first.placed.variant === 'cutout' || first.art.variant === 'cutout') {
+    throw new Error(`${name} was taken as a cut-out (it has transparency) — an icon takes the full picture`);
+  }
+  const boxes = first.layout.boxes.map((b) => b.rect);
+  const plan = planIconPlacement({
+    natW: first.art.natW, natH: first.art.natH, panel: first.art.panel, canvas: first.layout.canvas,
+    boxes, faces, overrides: overrides || {},
+  });
+  const last = await page.evaluate((p) => {
+    const H = window.__cscStudio;
+    const art = H.placeArt(p.panel, { zoom: p.zoom, offsetX: p.offsetX, offsetY: p.offsetY });
+    const lay = p.shift.x || p.shift.y ? H.moveBoxes(p.shift.x, p.shift.y) : H.iconLayout();
+    const { svg, recipe } = H.exportDesign();
+    return { art, layout: lay, svg, recipe };
+  }, { panel: ART_PANEL, zoom: plan.zoom, offsetX: plan.offsetX, offsetY: plan.offsetY, shift: plan.shift });
+  return { placed: first.placed, plan, art: last.art, layout: last.layout, defaultLayout: first.layout, svg: last.svg, recipe: last.recipe };
+}
+
 /* ------------------------------------------------------------- rendering */
 
 /** The server's renderer, with each panel's key resolved to local bytes. */
@@ -480,19 +539,24 @@ export async function main(argv, {
 } = {}) {
   const { opts, errors } = parseArgs(argv, {
     csv: 'string', 'art-root': 'string', out: 'string', only: 'string', save: 'boolean',
-    'dry-run': 'boolean', force: 'boolean', site: 'string', help: 'boolean',
+    'dry-run': 'boolean', force: 'boolean', site: 'string', help: 'boolean', kind: 'string',
   });
   if (opts.help) { log(HELP); return { exitCode: 0, rows: [] }; }
+  let KIND;
+  try { KIND = kindOf(opts.kind); } catch (e) { errors.push(e.message); }
+  /* Covers need --csv, as they always have; icons default to the Icons tab. */
+  if (KIND && !opts.csv && KINDS[KIND].csv) opts.csv = KINDS[KIND].csv;
   if (errors.length || !opts.csv) {
     log(errors.concat(opts.csv ? [] : ['--csv is required']).map((e) => `  ${e}`).join('\n'));
     log(HELP);
     return { exitCode: 2, rows: [] };
   }
+  const ICON = KIND === 'icons';
 
   const SAVE = !!opts.save, DRY = !!opts['dry-run'], LIVE = SAVE && !DRY;
   const mode = SAVE ? (DRY ? 'save-dry-run' : 'save') : 'preview';
   if (DRY && !SAVE) log('  --dry-run on its own changes nothing: preview never sends anything.');
-  const artRoot = path.resolve(opts['art-root'] || DEFAULT_ART_ROOT);
+  const artRoot = path.resolve(opts['art-root'] || KINDS[KIND].artRoot);
   const site = String(opts.site || DEFAULT_SITE).replace(/\/+$/, '');
   const outDir = path.resolve(opts.out || path.join(artRoot, '_compose', stamp()));
   if (outDir.toLowerCase().startsWith(REPO.toLowerCase() + path.sep)) {
@@ -500,7 +564,7 @@ export async function main(argv, {
   }
 
   checkBuild();
-  const rows = readSheet(fs.readFileSync(path.resolve(opts.csv), 'utf8'));
+  const rows = readKindSheet(fs.readFileSync(path.resolve(opts.csv), 'utf8'), KIND);
   const runRoots = [...new Set([path.join(artRoot, '_compose'), path.dirname(outDir)])];
   const logs = SAVE ? readRunLogs(runRoots) : [];
   const replaced = SAVE ? previouslyReplaced(logs) : new Set();
@@ -530,10 +594,10 @@ export async function main(argv, {
     if (!catalogue || fresh) catalogue = await reader.products();
     return catalogue;
   };
-  const category = CATEGORY_FOR_TEMPLATE[STUDIO_TEMPLATE];
+  const coverCategory = CATEGORY_FOR_TEMPLATE[STUDIO_TEMPLATE];
 
   fs.mkdirSync(outDir, { recursive: true });
-  log(`\ncompose — ${mode}${LIVE ? ` → ${site}` : ''}`);
+  log(`\ncompose — ${ICON ? 'icons, ' : ''}${mode}${LIVE ? ` → ${site}` : ''}`);
   log(`  csv      ${path.resolve(opts.csv)}`);
   log(`  art root ${artRoot}`);
   log(`  out      ${outDir}`);
@@ -549,7 +613,7 @@ export async function main(argv, {
   try {
     for (const item of plan) {
       const { slug, row } = item;
-      const rec = { slug, cover: row.Cover, productId: row['Product ID'] || null, line: row._line };
+      const rec = { slug, cover: titleOf(row, KIND), productId: row['Product ID'] || null, line: row._line };
       if (!item.run) { results.push({ ...rec, result: 'skipped', detail: item.skip, ms: 0 }); continue; }
       if (stopped) { results.push({ ...rec, result: 'skipped', detail: `stopped: ${stopped}`, ms: 0 }); continue; }
 
@@ -557,14 +621,29 @@ export async function main(argv, {
       const timings = {};
       let session = null;
       try {
-        const art = resolveArt(row, artRoot);
-        const fields = textFieldsFor(row);
-        const burst = await resolveBurst(parseBurst(row['Burst colour']), art.cutoutPath, slug);
-        const title = parseTitleColour(row['Title colour']);
-        const overrides = parseOverrides(row);
-        const detected = Object.keys(overrides).length ? null : findFace(art.cutoutPath);
-        rec.files = art.files;
-        rec.cutout = art.cutoutPath;
+        let art, fields, burst, title, overrides, detected, iconArt, iconWords, iconCols, iconTemplate;
+        if (ICON) {
+          /* Refusals first: a blank quote or attribution never gets further. */
+          iconTemplate = iconTemplateFor(row.Orientation);
+          iconWords = iconText(row);
+          iconArt = resolveIconArt(row, artRoot);
+          iconCols = iconColours(row, slug);
+          overrides = parseOverrides(row);
+          detected = Object.keys(overrides).length ? null : findFace(iconArt.path);
+          rec.files = [iconArt.file];
+          rec.art = iconArt.path;
+          rec.template = iconTemplate;
+        } else {
+          art = resolveArt(row, artRoot);
+          fields = textFieldsFor(row);
+          burst = await resolveBurst(parseBurst(row['Burst colour']), art.cutoutPath, slug);
+          title = parseTitleColour(row['Title colour']);
+          overrides = parseOverrides(row);
+          detected = Object.keys(overrides).length ? null : findFace(art.cutoutPath);
+          rec.files = art.files;
+          rec.cutout = art.cutoutPath;
+        }
+        const category = ICON ? CATEGORY_FOR_TEMPLATE[iconTemplate] : coverCategory;
 
         /* CREATE or REPLACE, and for a create, may it be created at all.
            Settled before the build: a duplicate is refused before anything
@@ -582,8 +661,8 @@ export async function main(argv, {
             if (!target) throw new Error(`no product with id ${base} (drafts included)`);
             rec.target = { id: base, title: target.title, slug: target.slug && target.slug.current, category: target.category };
           } else {
-            rec.title = String(row.Cover || '').trim();
-            if (!rec.title) throw new Error('refused: a new product needs a title, and the Cover cell is empty');
+            rec.title = titleOf(row, KIND);
+            if (!rec.title) throw new Error(`refused: a new product needs a title, and the ${KINDS[KIND].titleColumn} cell is empty`);
             dup = duplicateCheck({ title: rec.title, category, products: await products() });
             rec.duplicateCheck = { ok: dup.ok, slug: dup.slug, bare: dup.bare, suffixed: !!dup.suffixed, reason: dup.reason, conflict: dup.conflict || null };
             if (!dup.ok) throw new Error(`refused, not created: ${dup.reason}`);
@@ -594,9 +673,46 @@ export async function main(argv, {
         if (LIVE) before = renderMarks(route.mode === 'replace' ? target : null);
 
         const t1 = Date.now();
+        let built, dropPath, needsPlacement;
+        if (ICON) {
+          session = await openStudio(browser, server.origin, { secret, path: ICON_STUDIO_PAGE });
+          dropPath = iconArt.path;
+          const faces = detected ? faceSet(detected) : [];
+          built = await buildIcon(session.page, {
+            fileUrl: server.offer(iconArt.path), name: path.basename(iconArt.path), template: iconTemplate,
+            text: iconWords, colours: iconCols, overrides, faces,
+          });
+          timings.build = Date.now() - t1;
+          const p = built.plan;
+          rec.placement = p.status;
+          rec.placementReason = p.reason;
+          rec.facesFound = detected ? detected.faces.length : null;
+          rec.facesPlanned = faces.length;
+          rec.fit = { zoom: built.art.zoom, offsetX: built.art.offsetX, offsetY: built.art.offsetY,
+            overridden: Object.keys(overrides), clearance: p.clearance ?? null };
+          rec.boxes = {
+            linked: built.layout.linked, moved: p.shift, defaultShift: ICON_DEFAULTS.boxes[iconTemplate],
+            offsets: Object.fromEntries(built.layout.boxes.map((b) => [b.id, b.offset])),
+          };
+          rec.boxColours = Object.fromEntries(['quote', 'attribution'].map((id) => [id, {
+            mode: iconCols[id].mode, fill: iconCols[id].fill, name: iconCols[id].name,
+            text: iconCols[id].text.hex, keyLine: iconCols[id].text.keyLine, contrast: iconCols[id].text.contrast,
+          }]));
+          rec.text = built.layout.text;
+          rec.warnings = [];
+          for (const t of smallText(built.layout.text.filter((x) => x.id === 'quote'))) {
+            rec.warnings.push(`quote fitted at ${t.resolved} — ${Math.round(t.share * 100)}% of the template's ${t.base} (too long for the box)`);
+          }
+          for (const id of ['quote', 'attribution']) {
+            if (!iconCols[id].text.ok) rec.warnings.push(`${id} text ${iconCols[id].text.hex} on ${iconCols[id].fill} is ${iconCols[id].text.contrast}:1, under 4.5:1`);
+          }
+          needsPlacement = p.status === 'needs-placement';
+          rec.review = p.status === 'no-face';
+          if (session.problems.length) rec.pageProblems = session.problems.slice(0, 8);
+        } else {
         session = await openStudio(browser, server.origin, { secret });
-        let dropPath = art.cutoutPath;
-        let built = await buildDesign(session.page, {
+        dropPath = art.cutoutPath;
+        built = await buildDesign(session.page, {
           fileUrl: server.offer(art.cutoutPath), name: path.basename(art.cutoutPath), fields, burst, overrides,
           title, ...(detected ? { face: detected.face } : {}),
         });
@@ -657,7 +773,7 @@ export async function main(argv, {
             qualifying: burst.qualifying || null, fellBack: burst.fellBack ?? null, dominant: burst.dominant || null }
           : { mode: burst.mode };
         rec.titleColour = built.title;
-        const needsPlacement = rec.placement === 'needs-placement';
+        needsPlacement = rec.placement === 'needs-placement';
         /* Where the subject actually landed, read off the image as layout()
            left it -- which is the override's placement when there is one,
            not the automatic fit's. */
@@ -673,6 +789,7 @@ export async function main(argv, {
         };
         rec.colours = built.colours;
         if (session.problems.length) rec.pageProblems = session.problems.slice(0, 8);
+        }
 
         /* What would be (or was) uploaded, resolved to the local file. In
            preview the stub caught the bytes the page actually sent: if the
@@ -696,7 +813,8 @@ export async function main(argv, {
         const png = await renderPreview({ svg: built.svg, recipe: built.recipe, origin: server.origin, imageBytes });
         timings.render = Date.now() - t2;
         fs.writeFileSync(path.join(outDir, `${slug}.png`), png);
-        sheet.push({ label: row.Cover || slug, png, flag: needsPlacement ? 'CHECK PLACEMENT' : null });
+        sheet.push({ label: titleOf(row, KIND) || slug, png,
+          flag: needsPlacement ? 'CHECK PLACEMENT' : (rec.review ? 'NO FACE: REVIEW' : null) });
 
         if (SAVE && CATEGORY_FOR_TEMPLATE[built.recipe.template] !== category) {
           throw new Error(`the page built template "${built.recipe.template}", which studio-save files in `
@@ -706,7 +824,7 @@ export async function main(argv, {
           ? copyPatch({ row, title: rec.title, category, products: await products() }) : null;
 
         if (SAVE && DRY) {
-          const report = dryRunReport({ row, svg: built.svg, recipe: built.recipe, uploads, route });
+          const report = dryRunReport({ row, svg: built.svg, recipe: built.recipe, uploads, route, title: titleOf(row, KIND) });
           rec.wouldSend = report;
           if (route.mode === 'create') {
             const creates = studioSaveCreates({ title: rec.title, category });
@@ -801,8 +919,24 @@ export async function main(argv, {
           rec.replaced = true;
         }
 
-        const fit = rec.fit && rec.fit.achieved;
         rec.timings = timings;
+        if (ICON) {
+          const c = rec.boxColours;
+          results.push({
+            ...rec, result: needsPlacement ? 'needs placement' : 'ok', ms: Date.now() - t0,
+            detail: (rec.mode ? `${rec.mode.toUpperCase()}${rec.created ? ` ${rec.created.id}` : ''}: ` : '')
+              + (needsPlacement ? `NEEDS PLACEMENT: ${rec.placementReason}. ` : '')
+              + `${rec.template.replace('icon-', '')}, ${rec.placement}`
+              + (rec.placement === 'boxes-moved' ? ` (${rec.boxes.moved.x}, ${rec.boxes.moved.y})` : '')
+              + (rec.placement === 'panned' ? ` (${Math.round(rec.fit.offsetX)}, ${Math.round(rec.fit.offsetY)})` : '')
+              + (rec.review ? ' — REVIEW' : '')
+              + `, zoom ${rec.fit.zoom}, faces ${rec.facesPlanned ?? '-'}`
+              + `, boxes ${c.quote.fill}/${c.attribution.fill} text ${c.quote.text}/${c.attribution.text}`
+              + (rec.warnings.length ? `, WARN ${rec.warnings.join('; ')}` : '')
+              + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`,
+          });
+        } else {
+        const fit = rec.fit && rec.fit.achieved;
         results.push({
           ...rec, result: needsPlacement ? 'needs placement' : 'ok', ms: Date.now() - t0,
           detail: (rec.mode ? `${rec.mode.toUpperCase()}${rec.created ? ` ${rec.created.id}` : ''}: ` : '')
@@ -820,6 +954,7 @@ export async function main(argv, {
             + (rec.fit && rec.fit.clamped && (rec.fit.clamped.x || rec.fit.clamped.y || rec.fit.clamped.zoom)
               ? ` (clamped ${['zoom', 'x', 'y'].filter((d) => rec.fit.clamped[d]).join('/')})` : ''),
         });
+        }
       } catch (e) {
         /* A refusal (duplicate, sheet and ids file disagreeing, no title) is not a
            crash: nothing was sent. Counted apart, and still fails the run. */
@@ -849,7 +984,7 @@ export async function main(argv, {
     wallMs: Date.now() - runStart,
   };
   const runFile = writeRunLog(outDir, {
-    tool: 'compose', mode, startedAt: new Date(runStart).toISOString(), csv: path.resolve(opts.csv),
+    tool: 'compose', kind: KIND, mode, startedAt: new Date(runStart).toISOString(), csv: path.resolve(opts.csv),
     artRoot, site: LIVE ? site : null, only: opts.only || null, force: !!opts.force,
     contactSheet: sheetFile, summary, rows: results, apiCalls: server.calls,
   });
