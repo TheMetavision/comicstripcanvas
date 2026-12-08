@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import {
   parseCsv, cleanCell, COMIC_PALETTE, slugHash, hueDistance, hueChroma, iconImageRect, faceSet, productSlug,
 } from './compose-lib.mjs';
-import { slugFor } from './_cli.mjs';
+import { slugFor, styledNames } from './_cli.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PATHS = JSON.parse(fs.readFileSync(path.join(HERE, '../../src/data/builder/paths.json'), 'utf8'));
@@ -254,17 +254,20 @@ export function parsePanelsCell(v, need = STRIP_PANELS.length) {
 
 /**
  * The styled copy of a still: <folder>\styled\<same stem>.png, or what
- * style.mjs writes when pointed at that folder -- styled\<slug>\styled-2k.png
- * (or -4k), the slug being the filename lowercased with everything else
- * collapsed to hyphens.
+ * style.mjs writes when pointed at that folder -- styled\<slug>\styled-2k.jpg
+ * (styled-2k.png before it was named for its JPEG contents; or -4k), the slug
+ * being the filename lowercased with everything else collapsed to hyphens.
  */
 export function styledFor(folder, file, exists = fs.existsSync) {
   const stem = path.basename(file, path.extname(file));
   const slug = slugFor(file);
   for (const p of [
     path.join(folder, 'styled', `${stem}.png`),
-    path.join(folder, 'styled', slug, 'styled-2k.png'),
-    path.join(folder, 'styled', slug, 'styled-4k.png'),
+    path.join(folder, 'styled', `${stem}.jpg`),
+    /* style.mjs writes styled-2k.jpg now; batches styled earlier are
+       styled-2k.png (JPEG inside). Both are found, .jpg first. */
+    ...styledNames('2k').map((n) => path.join(folder, 'styled', slug, n)),
+    ...styledNames('4k').map((n) => path.join(folder, 'styled', slug, n)),
   ]) if (exists(p)) return p;
   return null;
 }

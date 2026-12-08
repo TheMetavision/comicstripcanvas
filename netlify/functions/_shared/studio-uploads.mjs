@@ -31,7 +31,7 @@ export const isUploadId = (s) => typeof s === 'string' && /^up-[0-9a-f]{32}$/.te
    caught up cannot make a complete upload look incomplete. */
 export const partKey = (id, i) => `studio/${id}/parts/${String(i).padStart(3, '0')}`;
 
-/** The assembled upload. The extension is kept: dataUri reads the mime off it. */
+/** The assembled upload. The extension is the CONTENTS' type (studio-upload sniffs it), never the file name's. */
 export const artKey = (id, ext) => `studio/${id}/art${ext}`;
 
 /**

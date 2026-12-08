@@ -55,8 +55,23 @@ export function slugFor(file) {
  * a tool that never generates anything.
  */
 export const STYLED_SIZES = ['4k', '2k'];   // 4K first: it is the better source
-export const styledName = (size) => `styled-${String(size).toLowerCase()}.png`;
-export const STYLED_NAMES = STYLED_SIZES.map(styledName);
+/* The model answers in JPEG, so that is the name written: styled-2k.jpg.
+   (style.mjs writes whatever the bytes really are; a PNG reply is .png.)
+   Batches written before this were styled-2k.png holding JPEG bytes, and
+   they are still artwork: every reader accepts both, .jpg first. */
+export const STYLED_EXTS = ['.jpg', '.png'];
+export const styledName = (size, ext = '.jpg') => `styled-${String(size).toLowerCase()}${ext}`;
+export const styledNames = (size) => STYLED_EXTS.map((ext) => styledName(size, ext));
+export const STYLED_NAMES = STYLED_SIZES.flatMap(styledNames);
+
+/** The styled picture already in a slug's folder at this size, either name, or null. */
+export function existingStyled(dir, size) {
+  for (const name of styledNames(size)) {
+    const f = path.join(dir, name);
+    try { if (fs.statSync(f).size > 0) return f; } catch (e) { /* not this one */ }
+  }
+  return null;
+}
 
 /** Is this file one of style.mjs's own outputs rather than somebody's photo? */
 export const isStyledArtwork = (file) =>

@@ -34,10 +34,11 @@ import {
 } from '../../netlify/functions/_shared/style.mjs';
 import sharp from 'sharp';
 import { normaliseWithSharp } from '../../netlify/functions/_shared/photo-input.mjs';
+import { sniffImage } from '../../netlify/functions/_shared/scene.mjs';
 import {
   parseArgs, listImages, filterOnly, slugFor, MIME_BY_EXT, pool, withRetry, classifyFailure,
-  alreadyDone, concurrencyFrom, MAX_CONCURRENCY, DEFAULT_CONCURRENCY, sha256, humanMs,
-  styledName, STYLED_SIZES,
+  concurrencyFrom, MAX_CONCURRENCY, DEFAULT_CONCURRENCY, sha256, humanMs,
+  styledName, STYLED_SIZES, existingStyled,
   writeRunLog, readRunTotals, printSummary, requireEnv, sleep as realSleep,
 } from './_cli.mjs';
 
@@ -53,7 +54,7 @@ export const HELP = `
   references the live site uses, and writes one folder per picture.
 
     --in <folder>       where the photographs are (jpg, jpeg, png, webp)
-    --out <folder>      where to write <slug>/styled-2k.png and <slug>/meta.json
+    --out <folder>      where to write <slug>/styled-2k.jpg and <slug>/meta.json
     --4k                style at 4K instead of 2K. Slower and dearer (~52s a
                         picture against ~36s); worth it for cover winners, not
                         for a first pass
@@ -202,7 +203,9 @@ export async function run(argv, deps = {}) {
   const planned = items.map((it) => ({
     ...it,
     outFile: path.join(outDir, it.slug, outName),
-    skip: alreadyDone(path.join(outDir, it.slug, outName), opts.force),
+    /* Either name counts as done: a batch styled before the .jpg name is not
+       paid for twice. */
+    skip: !opts.force && !!existingStyled(path.join(outDir, it.slug), size),
   }));
   const todo = planned.filter((p) => !p.skip);
 
@@ -282,10 +285,19 @@ export async function run(argv, deps = {}) {
 
       const dir = path.join(outDir, item.slug);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, outName), styled.buffer);
+      /* Named for what the bytes ARE: the model answers in JPEG, which is
+         styled-2k.jpg; a PNG reply would be styled-2k.png. A name that lies
+         about its contents renders blank wherever it is typed by name. */
+      const real = sniffImage(styled.buffer);
+      const written = real ? styledName(size, real.ext) : outName;
+      for (const old of [outName, styledName(size, '.png')]) {
+        if (old !== written) fs.rmSync(path.join(dir, old), { force: true });   // a --force re-style leaves one picture, not two
+      }
+      fs.writeFileSync(path.join(dir, written), styled.buffer);
       fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({
         slug: item.slug,
         source: item.file,
+        file: written,
         /* Two sizes, because they are two different facts: what was on disk,
            and what the model was actually shown. Reading the second off the
            first is exactly the mistake this whole change is about. */
@@ -355,10 +367,8 @@ export async function run(argv, deps = {}) {
     .filter((d) => d.isDirectory() && !d.name.startsWith('_'))
     .map((d) => {
       for (const res of STYLED_SIZES) {
-        const rel = `${d.name}/${styledName(res)}`;
-        if (fs.existsSync(path.join(outDir, rel))) {
-          return { slug: d.name, href: rel, note: res === '4k' ? '4K' : '' };
-        }
+        const found = existingStyled(path.join(outDir, d.name), res);
+        if (found) return { slug: d.name, href: `${d.name}/${path.basename(found)}`, note: res === '4k' ? '4K' : '' };
       }
       return null;
     })

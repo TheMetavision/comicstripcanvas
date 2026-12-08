@@ -23,8 +23,33 @@ export const MIME = {
   '.heic': 'image/heic', '.heif': 'image/heif',
 };
 
-export const dataUri = (buf, name) =>
-  `data:${MIME[path.extname(name).toLowerCase()] || 'image/png'};base64,${Buffer.from(buf).toString('base64')}`;
+/**
+ * What an image really is, from its first bytes: JPEG, PNG or WebP (the
+ * three studio artwork arrives as), or null.
+ *
+ * A name is a claim, not a fact. style.mjs wrote JPEG bytes into
+ * styled-2k.png for months, and a file typed by its name is handed to resvg
+ * as image/png -- which resvg cannot decode, and draws nothing, without an
+ * error. So the bytes decide.
+ */
+export function sniffImage(buf) {
+  /* The first twelve bytes, from a Buffer, a Uint8Array or an ArrayBuffer. */
+  const head = buf instanceof ArrayBuffer ? new Uint8Array(buf, 0, Math.min(12, buf.byteLength)) : buf.subarray(0, 12);
+  const b = Buffer.from(head);
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return { ext: '.png', mime: 'image/png' };
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { ext: '.jpg', mime: 'image/jpeg' };
+  if (b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return { ext: '.webp', mime: 'image/webp' };
+  return null;
+}
+
+/* The type comes from the bytes where they say; only when they do not (a
+   mask, a format sniffImage does not name) does the name's extension decide,
+   exactly as it always did. */
+export const dataUri = (buf, name) => {
+  const bytes = Buffer.from(buf);
+  const real = sniffImage(bytes);
+  return `data:${real ? real.mime : (MIME[path.extname(name).toLowerCase()] || 'image/png')};base64,${bytes.toString('base64')}`;
+};
 
 export const DPI = 300;
 

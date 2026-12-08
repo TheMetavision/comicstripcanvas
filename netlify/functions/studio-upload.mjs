@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getStore } from '@netlify/blobs';
-import { MIME } from './_shared/scene.mjs';
+import { sniffImage } from './_shared/scene.mjs';
 import { STUDIO_STORE, isUploadId, partKey, artKey } from './_shared/studio-uploads.mjs';
 
 /**
@@ -64,12 +64,14 @@ function sameSecret(given, expected) {
 
 const newUploadId = () => 'up-' + crypto.randomBytes(16).toString('hex');
 
-/** The extension the assembled blob is stored under, from the original name. */
-function extensionFor(name) {
-  const m = /(\.[A-Za-z0-9]+)$/.exec((name || '').trim());
-  const ext = m ? m[1].toLowerCase() : '';
-  return MIME[ext] ? ext : '.png';
-}
+/* The extension the assembled blob is stored under comes from its CONTENTS,
+   never its name. Everything downstream types the image by that extension or
+   by its bytes, and a JPEG stored as art.png -- style.mjs's styled-2k.png was
+   exactly that -- rendered as a blank panel. A file that is not a JPEG, PNG
+   or WebP is refused, on its first chunk, rather than stored. */
+const unsupported = (name) => json({
+  error: `${name ? `"${String(name).slice(0, 80)}" is` : 'That file is'} not a JPEG, PNG or WebP image — studio artwork must be one of those.`,
+}, 415);
 
 const intHeader = (req, name) => {
   const raw = req.headers.get(name);
@@ -122,6 +124,9 @@ export default async (req) => {
   if (chunk.length > MAX_CHUNK_BYTES) {
     return json({ error: `That chunk is ${chunk.length} bytes; the limit is ${MAX_CHUNK_BYTES}.` }, 413);
   }
+  /* The first chunk carries the file's header: refuse a non-image before a
+     single byte of it is stored. */
+  if (index === 0 && !sniffImage(chunk)) return unsupported(req.headers.get('x-upload-name'));
 
   const store = getStore(STUDIO_STORE);
   const startedAt = new Date().toISOString();
@@ -141,8 +146,7 @@ export default async (req) => {
   }
 
   /* ---- assemble ---- */
-  const ext = extensionFor(req.headers.get('x-upload-name'));
-  const key = artKey(id, ext);
+  let key = null;
   try {
     const parts = [];
     const missing = [];
@@ -169,12 +173,18 @@ export default async (req) => {
       }, 409);
     }
 
+    const real = sniffImage(whole);
+    if (!real) {
+      await Promise.all(Array.from({ length: total }, (_, i) => store.delete(partKey(id, i)).catch(() => null)));
+      return unsupported(req.headers.get('x-upload-name'));
+    }
+    key = artKey(id, real.ext);
     const sha256 = crypto.createHash('sha256').update(whole).digest('hex');
     await store.set(key, whole, {
       metadata: {
         kind: 'upload', uploadId: id, uploadedAt: startedAt,
         name: (req.headers.get('x-upload-name') || '').slice(0, 120),
-        bytes: whole.length, sha256, chunks: total,
+        bytes: whole.length, sha256, chunks: total, type: real.mime,
       },
     });
 
