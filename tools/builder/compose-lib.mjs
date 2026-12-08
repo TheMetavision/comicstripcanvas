@@ -10,6 +10,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { productSlug } from '../../netlify/functions/_shared/slug.mjs';
+import { CATEGORY_FOR_TEMPLATE } from '../../netlify/functions/_shared/catalogue-category.mjs';
+
+export { productSlug, CATEGORY_FOR_TEMPLATE };
 
 export const DEFAULT_ART_ROOT = 'C:\\Users\\chris\\Documents\\Comic Strip Canvas\\Comic Book Covers';
 export const DEFAULT_SITE = 'https://comicstripcanvas.co.uk';
@@ -449,16 +453,23 @@ export function uploadKeys(recipe) {
   return keys;
 }
 
-/** The fields replaceArtwork() sends, in its order. */
-export function saveFields({ productId, svg, recipe }) {
+/**
+ * The fields studio-save is sent, in the builder's order.
+ *
+ * With a productId: what replaceArtwork() sends (Replace artwork).
+ * Without one: what the saveProduct handler sends (Save as product) --
+ * title, sceneSvg, recipe, then one upload:<panel> key per panel. No
+ * productId, no style (a new product's first artwork is always Classic, and
+ * studio-save refuses anything else), no category (studio-save takes it from
+ * the template).
+ */
+export function saveFields({ productId = null, title = null, svg, recipe }) {
   const rest = { ...recipe };
   delete rest.svg;
-  const fields = [
-    ['productId', productId],
-    ['style', 'classic'],
-    ['sceneSvg', svg || ''],
-    ['recipe', JSON.stringify(rest)],
-  ];
+  const fields = productId
+    ? [['productId', productId], ['style', 'classic'], ['sceneSvg', svg || ''], ['recipe', JSON.stringify(rest)]]
+    : [['title', String(title || '').trim()], ['sceneSvg', svg || ''], ['recipe', JSON.stringify(rest)]];
+  if (!productId && !fields[0][1]) throw new Error('a new product needs a title (the sheet\'s Cover cell)');
   for (const [id, key] of Object.entries(uploadKeys(recipe))) fields.push([`upload:${id}`, key]);
   return fields;
 }
@@ -471,17 +482,223 @@ export function saveForm(args) {
 
 export const validProductId = (id) => /^[A-Za-z0-9._-]{1,120}$/.test(String(id || ''));
 
-/** POST /api/studio-save the way the Replace button does, with its checks. */
-export async function postSave({ site, secret, productId, svg, recipe, fetchImpl = fetch }) {
+/**
+ * POST /api/studio-save the way the Replace button (productId) or the Save as
+ * product button (title, no productId) does, with its checks.
+ */
+export async function postSave({ site, secret, productId = null, title = null, svg, recipe, fetchImpl = fetch }) {
   const res = await fetchImpl(`${site}/api/studio-save`, {
     method: 'POST',
     headers: { 'X-CSC-Internal-Secret': secret },
-    body: saveForm({ productId, svg, recipe }),
+    body: saveForm({ productId, title, svg, recipe }),
   });
   const { data, text } = await readReply(res);
   if (res.status === 401) throw new Error('The studio secret was not accepted (CSC_INTERNAL_SECRET in .env).');
-  if (!res.ok || !data.ok) throw new Error(reasonFrom(res, data, text, 'Could not replace the artwork'));
+  if (!res.ok || !data.ok) {
+    const err = new Error(reasonFrom(res, data, text, productId ? 'Could not replace the artwork' : 'Could not save the product'));
+    /* A create whose renderer did not start still made the draft: the id must
+       be recorded, or the next run would create it again. */
+    if (!productId && data && data.id && data.mode === 'create') err.created = data;
+    throw err;
+  }
   return data;
+}
+
+/* ------------------------------------------------------- create or replace */
+
+/**
+ * The ids file beside the sheet: "Cover Refresh.csv" -> "Cover Refresh.ids.csv".
+ * Slug -> Product ID for every product compose created, so a row whose Product
+ * ID is still blank in the sheet is never created twice.
+ */
+export function idsFileFor(csvPath) {
+  const p = path.resolve(csvPath);
+  return path.join(path.dirname(p), `${path.basename(p, path.extname(p))}.ids.csv`);
+}
+
+export const IDS_HEADER = ['Slug', 'Product ID', 'Title', 'Created'];
+
+/** Slug -> {id, title, created}. A missing file is an empty map. */
+export function readIds(file) {
+  const out = new Map();
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return out; }
+  const [head, ...rows] = parseCsv(text);
+  if (!head) return out;
+  const col = (name) => head.map((h) => cleanCell(h).trim()).indexOf(name);
+  const [s, i, t, c] = IDS_HEADER.map(col);
+  if (s < 0 || i < 0) throw new Error(`${file} has no Slug / Product ID header`);
+  for (const r of rows) {
+    const slug = String(r[s] || '').trim(), id = String(r[i] || '').trim();
+    if (slug && id) out.set(slug, { id, title: t >= 0 ? r[t] || '' : '', created: c >= 0 ? r[c] || '' : '' });
+  }
+  return out;
+}
+
+const csvCell = (v) => (/[",\r\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+
+/** Append one created product. Writes the header when the file is new. */
+export function appendId(file, { slug, id, title = '', created = new Date().toISOString() }) {
+  const fresh = !fs.existsSync(file) || fs.statSync(file).size === 0;
+  const line = [slug, id, title, created].map(csvCell).join(',');
+  fs.appendFileSync(file, `${fresh ? IDS_HEADER.join(',') + '\n' : ''}${line}\n`, 'utf8');
+}
+
+/** Slug -> id of every product a compose run log says it created. */
+export function createdIds(logs) {
+  const out = new Map();
+  for (const { log } of logs) {
+    if (!log || log.tool !== 'compose' || log.mode !== 'save') continue;
+    for (const r of log.rows || []) if (r && r.created && r.created.id) out.set(r.slug, { id: r.created.id, title: r.cover || '' });
+  }
+  return out;
+}
+
+/**
+ * CREATE or REPLACE for one row.
+ *
+ *   Product ID filled               REPLACE that product (as before)
+ *   blank, and in ids.csv/run logs  REPLACE the product compose created, with a
+ *                                   warning that the sheet is still blank
+ *   blank, and nowhere else         CREATE
+ *   filled but different from what
+ *   compose recorded creating       refused: which one is meant is not ours to guess
+ */
+export function routeRow(row, { ids = new Map(), logged = new Map(), idsFile = 'the ids file' } = {}) {
+  const slug = slugOf(row);
+  const sheetId = String(row['Product ID'] ?? '').trim();
+  const known = ids.get(slug) || logged.get(slug) || null;
+  const where = ids.has(slug) ? path.basename(idsFile) : 'an earlier run log';
+  if (sheetId) {
+    if (!validProductId(sheetId)) return { mode: 'refuse', error: `Product ID "${sheetId}" is not well formed` };
+    if (known && known.id !== sheetId.replace(/^drafts\./, '')) {
+      return { mode: 'refuse', error: `the sheet's Product ID ${sheetId} is not the ${known.id} that ${where} records compose creating for ${slug}` };
+    }
+    return { mode: 'replace', productId: sheetId };
+  }
+  if (known) {
+    return {
+      mode: 'replace', productId: known.id, fromIds: true,
+      warning: `Product ID is still blank in the sheet; ${where} records creating ${known.id} for ${slug}, so this is a Replace. Copy ${known.id} into the sheet.`,
+    };
+  }
+  return { mode: 'create' };
+}
+
+const norm = (s) => String(s ?? '').trim().toLowerCase();
+const baseId = (id) => String(id || '').replace(/^drafts\./, '');
+
+/**
+ * The slug a NEW product gets, and whether it may be created at all.
+ *
+ * studio-save gives a new product productSlug(title) and nothing more. The
+ * catalogue's convention for a cover that shares its name with a product in
+ * another category is "<name>-cover" (bob-marley-cover beside
+ * bob-marley-icon, bruce-lee-cover beside bruce-lee): 21 of the 24 such covers
+ * carry it, the three without it (ed-sheeran, muhammad-ali, walter-white) are
+ * older. So: the suffix whenever another category has the same title or the
+ * bare slug is taken. compose patches that slug onto the draft studio-save
+ * makes.
+ *
+ * Refused, never created, when the same category already has the title, or the
+ * slug the product would end up with (or the bare one, inside the category) is
+ * taken. Drafts count; case does not.
+ *
+ * @param products  every product, drafts included: {_id, title, slug, category}
+ */
+export function duplicateCheck({ title, category, products }) {
+  const t = norm(title);
+  const bare = productSlug(title);
+  const suffix = category === 'comic-book-covers' ? '-cover' : null;
+  const view = (p) => ({ id: baseId(p._id), title: p.title, slug: p.slug, category: p.category, draft: String(p._id).startsWith('drafts.') });
+  const replaceWith = (p, why) => ({
+    ok: false, bare, slug: null, conflict: view(p),
+    reason: `${why}: "${p.title}" (${p.slug || 'no slug'}, ${p.category || 'no category'}${String(p._id).startsWith('drafts.') ? ', draft' : ''}). `
+      + `This row should be a Replace with Product ID ${baseId(p._id)}.`,
+  });
+  const inCat = products.filter((p) => p.category === category);
+  const sameTitle = inCat.find((p) => norm(p.title) === t);
+  if (sameTitle) return replaceWith(sameTitle, `${category} already has this title`);
+  const sameBare = inCat.find((p) => norm(p.slug) === bare || (suffix && norm(p.slug) === bare + suffix));
+  if (sameBare) return replaceWith(sameBare, `${category} already has the slug ${sameBare.slug}`);
+  const elsewhere = products.filter((p) => p.category !== category);
+  const twin = elsewhere.find((p) => norm(p.title) === t || norm(p.slug) === bare);
+  const slug = twin && suffix ? bare + suffix : bare;
+  const taken = products.find((p) => norm(p.slug) === slug);
+  if (taken) return replaceWith(taken, `the slug ${slug} is already taken`);
+  return {
+    ok: true, bare, slug, suffixed: slug !== bare,
+    twin: twin ? view(twin) : null,
+    reason: twin
+      ? `no duplicate; "${twin.title}" exists as ${twin.slug} in ${twin.category}, so the slug is ${slug} (studio-save would give ${bare}; compose patches it)`
+      : `no duplicate; slug ${slug}`,
+  };
+}
+
+/* What every cover carries that studio-save does not set on a new product.
+   Read off the catalogue: 55 of 56 published covers have exactly these, and
+   the one without them is a studio-made product (walter-white) -- which is the
+   gap this fills. Description and SEO are the covers' own templates, title
+   substituted; prices are not on products at all (checkout prices by format
+   and size), so there is no price to set. */
+export const COVER_TEMPLATES = Object.freeze({
+  description: (t) => `${t} reimagined as a bold, vintage-style comic book cover. Dynamic composition with classic `
+    + 'comic-book colour palette and dramatic halftone shading. Available as poster print, standard canvas, or gallery canvas.',
+  metaTitle: (t) => `${t} | Comic Cover Art UK`,
+  metaDescription: (t) => `${t} reimagined as a dramatic comic book cover star. Canvas print, framed print or poster in `
+    + '3 sizes from £9.99. Made to order in the UK. Free P&P.',
+  accentColor: '#EC008C',
+  featured: false,
+  tags: [],
+});
+
+export const COPY_COLUMNS = Object.freeze({ description: 'Description', metaTitle: 'SEO title', metaDescription: 'SEO description' });
+
+/**
+ * The patch for a NEW cover's draft, applied once its render has landed.
+ *
+ * The sheet's Description / SEO title / SEO description, where filled, are
+ * SET -- they are what somebody wrote for this product. Everything else
+ * follows the category's structure and is setIfMissing, so an edit made in the
+ * Studio while the render ran is never overwritten. sortOrder is the next
+ * after the category's highest, drafts included.
+ *
+ * @returns {{set, setIfMissing, sources, ops}}  sources: field -> 'sheet' | 'template' | 'category';
+ *          ops: the patch operations, in the order they are applied
+ */
+export function copyPatch({ row, title, category, products }) {
+  const set = {}, setIfMissing = {}, sources = {};
+  const sheet = (k) => String(row[COPY_COLUMNS[k]] ?? '').trim();
+  const covers = category === 'comic-book-covers';
+  const put = (field, value, source) => { (source === 'sheet' ? set : setIfMissing)[field] = value; sources[field] = source; };
+  if (sheet('description')) put('description', sheet('description'), 'sheet');
+  else if (covers) put('description', COVER_TEMPLATES.description(title), 'template');
+  for (const k of ['metaTitle', 'metaDescription']) {
+    if (sheet(k)) put(`seo.${k}`, sheet(k), 'sheet');
+    else if (covers) put(`seo.${k}`, COVER_TEMPLATES[k](title), 'template');
+  }
+  if (covers) {
+    put('accentColor', COVER_TEMPLATES.accentColor, 'category');
+    put('featured', COVER_TEMPLATES.featured, 'category');
+    put('tags', COVER_TEMPLATES.tags, 'category');
+    const orders = products.filter((p) => p.category === category && Number.isFinite(p.sortOrder)).map((p) => p.sortOrder);
+    put('sortOrder', (orders.length ? Math.max(...orders) : 0) + 1, 'category');
+  }
+  /* In order, as separate operations of one patch: seo.* needs the seo object
+     to exist first, and one operation's keys have no defined order. */
+  const ops = [];
+  if ([...Object.keys(set), ...Object.keys(setIfMissing)].some((k) => k.startsWith('seo.'))) ops.push({ setIfMissing: { seo: {} } });
+  if (Object.keys(setIfMissing).length) ops.push({ setIfMissing });
+  if (Object.keys(set).length) ops.push({ set });
+  return { set, setIfMissing, sources, ops };
+}
+
+/** Exactly what studio-save writes on a NEW product (studio-save.mjs, the create branch). */
+export function studioSaveCreates({ title, category }) {
+  return {
+    title, slug: productSlug(title), category, isPersonalised: false, images: '[] (the render fills listing + web)',
+    artworkHistory: '[1 entry]', renderStartedAt: '<now>', printFile: '(the render)',
+  };
 }
 
 /** POST /api/studio-render/<id> -- the by-hand repair, asked for once. */
@@ -540,10 +757,13 @@ export async function waitForRender({ getDraft, before, sceneId, timeoutMs = REN
 /* --------------------------------------------------------------- dry run */
 
 /** What --save --dry-run prints for a row: exactly what would be sent. */
-export function dryRunReport({ row, svg, recipe, uploads }) {
-  const fields = saveFields({ productId: row['Product ID'], svg, recipe });
+export function dryRunReport({ row, svg, recipe, uploads, route = null }) {
+  const create = route && route.mode === 'create';
+  const productId = create ? null : ((route && route.productId) || row['Product ID']);
+  const fields = saveFields({ productId, title: row.Cover, svg, recipe });
   return {
-    productId: row['Product ID'],
+    mode: create ? 'create' : 'replace',
+    productId,
     cover: row.Cover,
     title: (recipe.text || []).find((t) => t.id === 'title')?.value ?? '',
     style: 'classic',

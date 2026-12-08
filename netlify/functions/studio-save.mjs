@@ -6,6 +6,7 @@ import { STUDIO_STORE, uploadIdFromKey } from './_shared/studio-uploads.mjs';
 import { startRender } from './_shared/studio-render-trigger.mjs';
 import { CLASSIC, FULL_BLEED, isStyle, styleForTemplate, sceneKey, styleLabel } from './_shared/artwork-styles.mjs';
 import { internalOrigin } from './_shared/origin.mjs';
+import { CATEGORY_FOR_TEMPLATE } from './_shared/catalogue-category.mjs';
 
 /**
  * Turn a design built in the Studio-mode builder into a draft catalogue product.
@@ -64,14 +65,8 @@ import { internalOrigin } from './_shared/origin.mjs';
 
 const STUDIO_HOST = 'https://comicstripcanvas.sanity.studio';
 
-/** Which catalogue a template belongs in. */
-const CATEGORY = {
-  'cover': 'comic-book-covers',
-  'cover-fullbleed': 'comic-book-covers',
-  'icon-portrait': 'comic-book-icons',
-  'icon-landscape': 'comic-book-icons',
-  'strip': 'comic-book-strips',
-};
+/** Which catalogue a template belongs in. Shared with tools/builder/compose.mjs. */
+const CATEGORY = CATEGORY_FOR_TEMPLATE;
 
 const json = (body, status = 200) =>
   new Response(JSON.stringify(body, null, 1), {

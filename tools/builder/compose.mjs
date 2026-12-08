@@ -34,6 +34,19 @@
  * If they never do, it asks POST /api/studio-render/<id> once and stops.
  * Only Approved = TRUE rows are ever touched, and nothing is published: every
  * write lands on the draft, which studio-save guarantees.
+ *
+ * CREATE: a row whose Product ID is BLANK makes a new draft product instead,
+ * POSTing /api/studio-save exactly as the studio's "Save as product" does
+ * (title = the Cover cell, sceneSvg, recipe, upload keys; no productId --
+ * the category comes from the template, server side). Before anything is
+ * saved the catalogue is checked, drafts included, for the same title in the
+ * category and for the slug; either refuses the row as a Replace in disguise.
+ * The new id is written at once to <csv-name>.ids.csv beside the sheet (and
+ * the run log), and a later run treats that row as a Replace. Once the render
+ * has landed, the draft gets the fields studio-save does not set: the sheet's
+ * Description / SEO title / SEO description where filled, otherwise the
+ * category's templates (setIfMissing), and a "-cover" slug where the catalogue
+ * convention calls for one. See duplicateCheck and copyPatch in compose-lib.
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -48,8 +61,9 @@ import {
 import {
   DEFAULT_ART_ROOT, DEFAULT_SITE, ART_PANEL, readSheet, resolveArt, textFieldsFor, parseBurst,
   parseOverrides, planRows, readRunLogs, previouslyReplaced, postSave, postRerender, renderMarks,
-  waitForRender, dryRunReport, validProductId, uploadKeys, parseTitleColour, chooseBurst, subjectHues,
-  chooseTitle, keyLineFor,
+  waitForRender, dryRunReport, uploadKeys, parseTitleColour, chooseBurst, subjectHues,
+  chooseTitle, keyLineFor, idsFileFor, readIds, appendId, createdIds, routeRow, duplicateCheck, copyPatch,
+  studioSaveCreates, CATEGORY_FOR_TEMPLATE,
 } from './compose-lib.mjs';
 import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 
@@ -62,6 +76,9 @@ const { MIME } = await import(pathToFileURL(path.join(REPO, 'netlify/functions/_
 
 export const DIST = path.join(REPO, 'dist');
 const STUDIO_PAGE = '/admin/studio/?t=cover';
+/* The template STUDIO_PAGE opens, and so the category studio-save files a new
+   product in. Checked against the recipe after every build. */
+const STUDIO_TEMPLATE = 'cover';
 const PREVIEW_SECRET = 'compose-preview-not-a-secret';
 const PREVIEW_TALL = 1600;
 const FONT_DIR = path.join(REPO, 'tools/builder/renderer/_fonts');
@@ -82,8 +99,13 @@ compose.mjs — lay catalogue covers out through the real studio builder
                      (default ${DEFAULT_ART_ROOT})
   --out <dir>        output folder (default <art-root>\\_compose\\<timestamp>)
   --only <a,b>       only these slugs
-  --save             replace the Classic artwork on each row's product (LIVE)
-  --dry-run          with --save: print exactly what would be sent, send nothing
+  --save             replace the Classic artwork on each row's product (LIVE);
+                     a row with a blank Product ID CREATES a new draft product
+                     (refused if the title or slug already exists), recorded in
+                     <csv-name>.ids.csv beside the sheet
+  --dry-run          with --save: print exactly what would be sent (CREATE or
+                     REPLACE, title, slug, category, duplicate check), send
+                     nothing; reads Sanity for the checks
   --force            with --save: redo rows an earlier run already replaced
   --site <url>       where --save sends (default ${DEFAULT_SITE})
   --help
@@ -410,15 +432,43 @@ export async function contactSheet(items, outFile) {
 
 function stamp() { return new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19); }
 
-function sanityReader() {
+/**
+ * Sanity, as compose uses it.
+ *
+ *   getDocument(id)       an exact id, raw, so a draft is a draft
+ *   products()            every product, drafts included, for the duplicate check
+ *   patchDraft(id, ops)   LIVE only, and only ever a drafts.* id: the slug and
+ *                         copy a NEW product gets after studio-save made it.
+ *                         Nothing here can publish.
+ */
+function sanityClient({ write = false } = {}) {
   const { createClient } = require('@sanity/client');
-  const token = process.env.SANITY_READ_TOKEN || process.env.SANITY_WRITE_TOKEN;
-  if (!token) throw new Error('SANITY_READ_TOKEN (or SANITY_WRITE_TOKEN) is not set — needed to watch the render.');
-  /* Reads only. getDocument on an exact id, raw, so a draft is a draft. */
-  const client = createClient({
-    projectId: 'lwbwahym', dataset: 'production', apiVersion: '2026-04-11', token, useCdn: false, perspective: 'raw',
-  });
-  return { getDocument: (id) => client.getDocument(id) };
+  const readToken = process.env.SANITY_READ_TOKEN || process.env.SANITY_WRITE_TOKEN;
+  if (!readToken) throw new Error('SANITY_READ_TOKEN (or SANITY_WRITE_TOKEN) is not set — needed to check for duplicates and watch the render.');
+  const cfg = { projectId: 'lwbwahym', dataset: 'production', apiVersion: '2026-04-11', useCdn: false, perspective: 'raw' };
+  const reader = createClient({ ...cfg, token: readToken });
+  let writer = null;
+  if (write) {
+    if (!process.env.SANITY_WRITE_TOKEN) throw new Error('SANITY_WRITE_TOKEN is not set — needed to give a new product its slug and copy.');
+    writer = createClient({ ...cfg, token: process.env.SANITY_WRITE_TOKEN });
+  }
+  return {
+    getDocument: (id) => reader.getDocument(id),
+    products: () => reader.fetch('*[_type == "product"]{_id, title, "slug": slug.current, category, sortOrder}'),
+    patchDraft: async (id, ops) => {
+      if (!writer) throw new Error('this run cannot write to Sanity');
+      if (!/^drafts\.[A-Za-z0-9._-]+$/.test(String(id))) throw new Error(`refusing to patch ${id}: compose only ever patches drafts`);
+      /* One mutation per operation, in one transaction: within a single patch
+         Sanity applies set before setIfMissing whatever order they were
+         written in, and seo.* needs seo to exist first. */
+      const tx = writer.transaction();
+      for (const op of ops) {
+        if (op.setIfMissing) tx.patch(id, (p) => p.setIfMissing(op.setIfMissing));
+        if (op.set) tx.patch(id, (p) => p.set(op.set));
+      }
+      return tx.commit();
+    },
+  };
 }
 
 /**
@@ -452,19 +502,35 @@ export async function main(argv, {
   checkBuild();
   const rows = readSheet(fs.readFileSync(path.resolve(opts.csv), 'utf8'));
   const runRoots = [...new Set([path.join(artRoot, '_compose'), path.dirname(outDir)])];
-  const replaced = SAVE ? previouslyReplaced(readRunLogs(runRoots)) : new Set();
+  const logs = SAVE ? readRunLogs(runRoots) : [];
+  const replaced = SAVE ? previouslyReplaced(logs) : new Set();
   const { plan, missing } = planRows(rows, { only: opts.only, save: SAVE, force: !!opts.force, replaced });
   if (missing.length) log(`  --only named ${missing.length} slug(s) no row has: ${missing.join(', ')}`);
 
+  /* Create or replace, decided before anything is built. ids.csv first, the
+     run logs as a second record of the same thing. */
+  const idsFile = idsFileFor(opts.csv);
+  const ids = SAVE ? readIds(idsFile) : new Map();
+  const logged = SAVE ? createdIds(logs) : new Map();
+
   let secret = PREVIEW_SECRET, reader = sanity;
-  if (LIVE) {
+  if (SAVE) {
     try {
       const dotenv = require('dotenv');
       dotenv.config({ path: path.join(REPO, '.env'), quiet: true });
     } catch (e) { /* env may already be set */ }
-    secret = requireEnv('CSC_INTERNAL_SECRET', 'Put it in .env at the repo root.');
-    reader = reader || sanityReader();
+    if (LIVE) secret = requireEnv('CSC_INTERNAL_SECRET', 'Put it in .env at the repo root.');
   }
+  /* Sanity is read for the duplicate check and the target's details in a dry
+     run too (reads only), and only when some row is going to run. */
+  const needsSanity = SAVE && plan.some((p) => p.run);
+  if (needsSanity && !reader) reader = sanityClient({ write: LIVE });
+  let catalogue = null;
+  const products = async (fresh = false) => {
+    if (!catalogue || fresh) catalogue = await reader.products();
+    return catalogue;
+  };
+  const category = CATEGORY_FOR_TEMPLATE[STUDIO_TEMPLATE];
 
   fs.mkdirSync(outDir, { recursive: true });
   log(`\ncompose — ${mode}${LIVE ? ` → ${site}` : ''}`);
@@ -497,13 +563,35 @@ export async function main(argv, {
         const title = parseTitleColour(row['Title colour']);
         const overrides = parseOverrides(row);
         const detected = Object.keys(overrides).length ? null : findFace(art.cutoutPath);
-        if (SAVE && !validProductId(row['Product ID'])) throw new Error(`Product ID "${row['Product ID']}" is missing or not well formed`);
         rec.files = art.files;
         rec.cutout = art.cutoutPath;
 
+        /* CREATE or REPLACE, and for a create, may it be created at all.
+           Settled before the build: a duplicate is refused before anything
+           is laid out, uploaded or sent. */
+        let route = null, dup = null, target = null;
+        if (SAVE) {
+          route = routeRow(row, { ids, logged, idsFile });
+          rec.mode = route.mode;
+          if (route.mode === 'refuse') throw new Error(`refused: ${route.error}`);
+          if (route.warning) { rec.warning = route.warning; log(`  WARNING ${slug}: ${route.warning}`); }
+          if (route.mode === 'replace') {
+            rec.productId = route.productId;
+            const base = route.productId.replace(/^drafts\./, '');
+            target = await reader.getDocument(`drafts.${base}`) || await reader.getDocument(base);
+            if (!target) throw new Error(`no product with id ${base} (drafts included)`);
+            rec.target = { id: base, title: target.title, slug: target.slug && target.slug.current, category: target.category };
+          } else {
+            rec.title = String(row.Cover || '').trim();
+            if (!rec.title) throw new Error('refused: a new product needs a title, and the Cover cell is empty');
+            dup = duplicateCheck({ title: rec.title, category, products: await products() });
+            rec.duplicateCheck = { ok: dup.ok, slug: dup.slug, bare: dup.bare, suffixed: !!dup.suffixed, reason: dup.reason, conflict: dup.conflict || null };
+            if (!dup.ok) throw new Error(`refused, not created: ${dup.reason}`);
+          }
+        }
+
         let before = null;
-        if (LIVE) before = renderMarks(await reader.getDocument(`drafts.${row['Product ID']}`)
-          || await reader.getDocument(row['Product ID']));
+        if (LIVE) before = renderMarks(route.mode === 'replace' ? target : null);
 
         const t1 = Date.now();
         session = await openStudio(browser, server.origin, { secret });
@@ -610,11 +698,40 @@ export async function main(argv, {
         fs.writeFileSync(path.join(outDir, `${slug}.png`), png);
         sheet.push({ label: row.Cover || slug, png, flag: needsPlacement ? 'CHECK PLACEMENT' : null });
 
+        if (SAVE && CATEGORY_FOR_TEMPLATE[built.recipe.template] !== category) {
+          throw new Error(`the page built template "${built.recipe.template}", which studio-save files in `
+            + `${CATEGORY_FOR_TEMPLATE[built.recipe.template] || 'no category'}, not ${category}`);
+        }
+        const copy = SAVE && route.mode === 'create'
+          ? copyPatch({ row, title: rec.title, category, products: await products() }) : null;
+
         if (SAVE && DRY) {
-          const report = dryRunReport({ row, svg: built.svg, recipe: built.recipe, uploads });
+          const report = dryRunReport({ row, svg: built.svg, recipe: built.recipe, uploads, route });
           rec.wouldSend = report;
-          log(`  ${slug} — would POST ${site}/api/studio-save`);
-          log(`    productId ${report.productId}  (${report.cover})  style classic  output ${report.output}`);
+          if (route.mode === 'create') {
+            const creates = studioSaveCreates({ title: rec.title, category });
+            report.create = { title: rec.title, slug: dup.slug, category, duplicate: dup.reason, studioSaveSets: creates,
+              slugPatch: dup.suffixed ? dup.slug : null, copy: { sources: copy.sources, ops: copy.ops } };
+            log(`  CREATE   ${slug} — title "${rec.title}"  slug ${dup.slug}  category ${category}`);
+            log(`    duplicate check: ${dup.reason}`);
+            log(`    would POST ${site}/api/studio-save  fields ${report.fields.join(', ')}  (no productId)`);
+            log(`    studio-save sets: ${Object.entries(creates).map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`).join('  ')}`);
+            if (dup.suffixed) log(`    then patch drafts.<new id>: slug ${dup.bare} -> ${dup.slug}  (catalogue convention; studio-save does not add it)`);
+            log(`    after the render, patch drafts.<new id> (nothing published):`);
+            for (const op of copy.ops) {
+              const [kind, fields] = Object.entries(op)[0];
+              for (const [k, v] of Object.entries(fields)) {
+                log(`      ${kind.padEnd(12)} ${k.padEnd(20)} ${JSON.stringify(v)}${copy.sources[k] ? `  [${copy.sources[k]}]` : ''}`);
+              }
+            }
+            log(`    then record ${slug} -> <new id> in ${idsFile}`);
+          } else {
+            log(`  REPLACE  ${slug} — "${rec.target.title}"  slug ${rec.target.slug}  category ${rec.target.category}  id ${rec.target.id}`
+              + (route.fromIds ? '  (id from the ids file; sheet blank)' : ''));
+            log(`    duplicate check: n/a (replacing an existing product)`);
+            log(`  ${slug} — would POST ${site}/api/studio-save`);
+          }
+          log(`    productId ${report.productId || '(none: create)'}  (${report.cover})  style classic  output ${report.output}`);
           for (const u of report.uploads) log(`    upload:${u.panel}  ${u.file}  ${u.bytes} bytes`);
           for (const [id, v] of Object.entries(report.text)) log(`    text ${id.padEnd(13)} ${JSON.stringify(v)}`);
           log(`    background ${JSON.stringify(report.background)}`);
@@ -628,9 +745,38 @@ export async function main(argv, {
         }
         if (LIVE) {
           const t3 = Date.now();
-          const saved = await postSave({
-            site, secret, productId: row['Product ID'], svg: built.svg, recipe: built.recipe, fetchImpl,
-          });
+          const creating = route.mode === 'create';
+          /* A created product is recorded the moment studio-save says it
+             exists -- before the render is waited for, before the slug or copy
+             patch -- so nothing after this point can lead to a second create. */
+          const record = (data) => {
+            rec.created = { id: data.id, docId: data.docId, title: data.title, category: data.category || null, slug: dup.slug };
+            appendId(idsFile, { slug, id: data.id, title: data.title || rec.title });
+            ids.set(slug, { id: data.id, title: data.title || rec.title });
+            catalogue = null; // the next duplicate check must see it
+            log(`  ${slug} — created ${data.docId}; recorded in ${path.basename(idsFile)}`);
+          };
+          let saved;
+          try {
+            saved = await postSave({
+              site, secret, svg: built.svg, recipe: built.recipe, fetchImpl,
+              ...(creating ? { title: rec.title } : { productId: route.productId }),
+            });
+          } catch (e) {
+            if (creating && e.created) record(e.created);
+            throw e;
+          }
+          if (creating) {
+            if (saved.mode !== 'create' || !saved.id) throw new Error(`studio-save did not report a create (${JSON.stringify(saved).slice(0, 160)})`);
+            record(saved);
+            if (saved.category && saved.category !== category) {
+              rec.warning = `${rec.warning ? rec.warning + ' ' : ''}studio-save filed it in ${saved.category}, not ${category}.`;
+            }
+            if (dup.suffixed) {
+              await reader.patchDraft(saved.docId, [{ set: { slug: { _type: 'slug', current: dup.slug } } }]);
+              rec.created.slugPatched = `${dup.bare} -> ${dup.slug}`;
+            }
+          }
           rec.saved = { wrote: saved.wrote, docId: saved.docId, studioUrl: saved.studioUrl };
           log(`  ${slug} — saved (${saved.wrote}); waiting for the render…`);
           const waited = await waitForRender({
@@ -646,6 +792,12 @@ export async function main(argv, {
             throw new Error(`the render did not land within ${humanMs(waited.waitedMs)}; asked `
               + `/api/studio-render/${saved.id} once (HTTP ${repair.status}${repair.ok ? '' : ` ${repair.detail}`}) and stopped`);
           }
+          /* The copy goes on after the render has landed: the renderer's own
+             patch is then done, and the draft is complete apart from words. */
+          if (creating && copy.ops.length) {
+            await reader.patchDraft(saved.docId, copy.ops);
+            rec.copy = { sources: copy.sources, set: copy.set, setIfMissing: copy.setIfMissing };
+          }
           rec.replaced = true;
         }
 
@@ -653,7 +805,8 @@ export async function main(argv, {
         rec.timings = timings;
         results.push({
           ...rec, result: needsPlacement ? 'needs placement' : 'ok', ms: Date.now() - t0,
-          detail: (needsPlacement ? `NEEDS PLACEMENT: ${rec.placementReason}. ` : '')
+          detail: (rec.mode ? `${rec.mode.toUpperCase()}${rec.created ? ` ${rec.created.id}` : ''}: ` : '')
+            + (needsPlacement ? `NEEDS PLACEMENT: ${rec.placementReason}. ` : '')
             + `${rec.placement}${rec.placement === 'fallback' ? ` (${rec.placementReason})` : ''}`
             + (rec.padding && rec.padding.used ? ` on a padded copy (top ${rec.padding.top}, left ${rec.padding.left}, right ${rec.padding.right})` : '')
             + `, zoom ${rec.fit.zoom}`
@@ -668,7 +821,10 @@ export async function main(argv, {
               ? ` (clamped ${['zoom', 'x', 'y'].filter((d) => rec.fit.clamped[d]).join('/')})` : ''),
         });
       } catch (e) {
-        results.push({ ...rec, timings, result: e.needsPlacement ? 'needs placement' : 'failed', ms: Date.now() - t0, detail: e.message });
+        /* A refusal (duplicate, sheet and ids file disagreeing, no title) is not a
+           crash: nothing was sent. Counted apart, and still fails the run. */
+        const refused = /^refused[:,]/.test(e.message || '');
+        results.push({ ...rec, timings, result: e.needsPlacement ? 'needs placement' : refused ? 'refused' : 'failed', ms: Date.now() - t0, detail: e.message });
       } finally {
         if (session) await session.context.close().catch(() => {});
       }
@@ -685,9 +841,11 @@ export async function main(argv, {
     succeeded: results.filter((r) => r.result === 'ok').length,
     needsPlacement: results.filter((r) => r.result === 'needs placement').length,
     skipped: results.filter((r) => r.result === 'skipped').length,
-    refused: 0,
+    refused: results.filter((r) => r.result === 'refused').length,
     failed: results.filter((r) => r.result === 'failed').length,
     calls: LIVE ? results.filter((r) => r.saved).length : 0,
+    created: results.filter((r) => r.created).length,
+    refusedDuplicates: results.filter((r) => r.duplicateCheck && !r.duplicateCheck.ok).length,
     wallMs: Date.now() - runStart,
   };
   const runFile = writeRunLog(outDir, {
@@ -702,8 +860,20 @@ export async function main(argv, {
     for (const r of flagged) log(`    ${r.slug.padEnd(24)} ${r.placementReason || r.detail}`);
     log('');
   }
+  const made = results.filter((r) => r.created);
+  if (made.length) {
+    log(`  CREATED (${made.length}) — copy these Product IDs into the sheet (also in ${idsFile}):`);
+    for (const r of made) log(`    ${r.slug.padEnd(24)} ${r.created.id}`);
+    log('');
+  }
+  const blank = results.filter((r) => r.warning);
+  if (blank.length) {
+    log(`  WARNINGS (${blank.length}):`);
+    for (const r of blank) log(`    ${r.slug.padEnd(24)} ${r.warning}`);
+    log('');
+  }
   if (sheetFile) log(`  contact sheet: ${sheetFile}\n`);
-  return { exitCode: summary.failed ? 1 : 0, rows: results, runFile, outDir, apiCalls: server.calls };
+  return { exitCode: summary.failed || summary.refused ? 1 : 0, rows: results, runFile, outDir, apiCalls: server.calls };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

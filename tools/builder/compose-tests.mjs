@@ -26,6 +26,7 @@ import {
   cleanCell, parseCsv, readSheet, parseArtworkCell, resolveArt, FIELD_MAP, textFieldsFor, parseBurst,
   parseOverrides, planRows, previouslyReplaced, readRunLogs, saveFields, postSave, renderLanded,
   renderMarks, waitForRender, reasonFrom, uploadKeys, dryRunReport,
+  routeRow, idsFileFor, readIds, appendId, createdIds, duplicateCheck, copyPatch, COVER_TEMPLATES, studioSaveCreates,
 } from './compose-lib.mjs';
 import {
   REPO, DIST, startServer, launch, openStudio, main, checkBuild, detectFace,
@@ -200,6 +201,120 @@ say('\n5. the studio-save request');
   ok(/HTTP 502: +oops/.test(await err(502, '<h1>oops</h1>')), 'otherwise the status and the body, tags stripped');
   ok(/Could not replace/.test(await err(200, { ok: false })), 'a 200 without ok is still a failure');
   ok(reasonFrom({ status: 500 }, {}, '', 'F') === 'F (HTTP 500)', 'reasonFrom matches the page’s wording');
+}
+
+/* ───────────────────────────────────────────── 5b. create or replace */
+say('\n5b. create or replace: routing, ids file, duplicates, the create request, the copy patch');
+{
+  const recipe = { template: 'cover', svg: '<svg/>', panels: [{ id: 'art', rawKey: 'studio/up-' + 'b'.repeat(32) + '/art.png' }], text: [] };
+
+  /* The create request is the studio's own: the field names saveProduct
+     appends, in its order, read out of product-builder.js itself. */
+  const src = fs.readFileSync(path.join(REPO, 'src/scripts/product-builder.js'), 'utf8');
+  const handler = src.slice(src.indexOf("on('saveProduct', 'click'"), src.indexOf("fetch('/api/studio-save'", src.indexOf("on('saveProduct', 'click'")));
+  const studioFields = [...handler.matchAll(/fd\.append\(\s*'([^']+)'/g)].map((m) => m[1].replace(/:$/, ':<panel>'));
+  const created = saveFields({ title: '  New Subject ', svg: '<svg c/>', recipe });
+  ok(studioFields.join() === 'title,sceneSvg,recipe,upload:<panel>', 'saveProduct sends title, sceneSvg, recipe, upload:<panel>', studioFields.join());
+  ok(created.map(([k]) => k).join() === 'title,sceneSvg,recipe,upload:art', 'a create sends exactly those, in that order',
+    created.map(([k]) => k).join());
+  ok(created[0][1] === 'New Subject' && !created.some(([k]) => k === 'productId' || k === 'style' || k === 'category'),
+    'trimmed title; no productId, no style, no category');
+  ok(throws(() => saveFields({ title: '  ', svg: '', recipe }), /needs a title/), 'a create with no title refuses to build');
+  ok(saveFields({ productId: 'P1', title: 'ignored', svg: '', recipe }).map(([k]) => k).join() === 'productId,style,sceneSvg,recipe,upload:art',
+    'with a productId it is still the Replace request');
+
+  const reply = (status, body) => ({ status, ok: status < 300, text: async () => JSON.stringify(body) });
+  let form = null;
+  const made = await postSave({ site: 'https://s', secret: 'S', title: 'New Subject', svg: '<svg/>', recipe,
+    fetchImpl: async (u, init) => { form = init.body; return reply(200, { ok: true, mode: 'create', id: 'studio-1', docId: 'drafts.studio-1' }); } });
+  ok(made.id === 'studio-1' && form.get('title') === 'New Subject' && form.get('productId') === null, 'postSave creates with a title and no productId');
+  let carried = null;
+  try {
+    await postSave({ site: 'x', secret: 'S', title: 'T', svg: '', recipe,
+      fetchImpl: async () => reply(502, { ok: false, mode: 'create', id: 'studio-2', docId: 'drafts.studio-2', error: 'renderer would not start' }) });
+  } catch (e) { carried = e; }
+  ok(carried && carried.created && carried.created.id === 'studio-2' && /renderer would not start/.test(carried.message),
+    'a create whose render did not start still hands back the id it made (so it is recorded)');
+  const generic = await (async () => { try { await postSave({ site: 'x', secret: 'S', title: 'T', svg: '', recipe, fetchImpl: async () => reply(200, { ok: false }) }); } catch (e) { return e.message; } })();
+  ok(/Could not save the product/.test(generic), "a failed create says the page's own words");
+
+  /* Routing. */
+  const row = (id, slug = 'new-subject') => ({ Slug: slug, 'Product ID': id, Cover: 'New Subject' });
+  ok(routeRow(row('PROD1')).mode === 'replace' && routeRow(row('PROD1')).productId === 'PROD1', 'Product ID filled: REPLACE');
+  ok(routeRow(row('')).mode === 'create', 'Product ID blank: CREATE');
+  ok(routeRow(row('bad id!')).mode === 'refuse', 'a malformed Product ID is refused');
+  const ids = new Map([['new-subject', { id: 'studio-abc' }]]);
+  const fromIds = routeRow(row(''), { ids, idsFile: 'C:\\x\\Sheet.ids.csv' });
+  ok(fromIds.mode === 'replace' && fromIds.productId === 'studio-abc' && fromIds.fromIds && /still blank in the sheet/.test(fromIds.warning)
+    && /Sheet\.ids\.csv/.test(fromIds.warning), 'blank but in the ids file: REPLACE that id, warning the sheet is still blank', fromIds.warning);
+  ok(routeRow(row(''), { logged: new Map([['new-subject', { id: 'studio-log' }]]) }).productId === 'studio-log', 'blank but in a run log: REPLACE too');
+  ok(routeRow(row('studio-abc'), { ids }).mode === 'replace', 'sheet and ids file agree: REPLACE, no warning');
+  ok(routeRow(row('OTHER'), { ids }).mode === 'refuse', 'sheet and ids file disagree: refused');
+
+  /* The ids file. */
+  const idsDir = fs.mkdtempSync(path.join(TMP, 'ids-'));
+  const idsFile = idsFileFor(path.join(idsDir, 'CSC Cover Refresh Sheet.csv'));
+  ok(path.basename(idsFile) === 'CSC Cover Refresh Sheet.ids.csv' && path.dirname(idsFile) === idsDir, 'the ids file sits beside the CSV, <name>.ids.csv');
+  ok(readIds(idsFile).size === 0, 'no ids file yet: nothing known');
+  appendId(idsFile, { slug: 'new-subject', id: 'studio-abc', title: 'New Subject', created: '2026-12-08T10:00:00Z' });
+  appendId(idsFile, { slug: 'odd, one', id: 'studio-def', title: 'Odd "One"', created: '2026-12-08T10:01:00Z' });
+  const back = readIds(idsFile);
+  ok(fs.readFileSync(idsFile, 'utf8').split('\n')[0] === 'Slug,Product ID,Title,Created', 'with a header row, written once');
+  ok(back.get('new-subject').id === 'studio-abc' && back.get('odd, one').id === 'studio-def' && back.get('odd, one').title === 'Odd "One"',
+    'and read back, quoting intact', JSON.stringify([...back]));
+  ok(createdIds([{ log: { tool: 'compose', mode: 'save', rows: [{ slug: 's', created: { id: 'studio-9' } }, { slug: 't' }] } }]).get('s').id === 'studio-9',
+    'the run logs are read for created ids as well');
+
+  /* Duplicates. */
+  const catalogue = [
+    { _id: 'C1', title: 'Bob Marley', slug: 'bob-marley-cover', category: 'comic-book-covers', sortOrder: 6 },
+    { _id: 'I1', title: 'Bob Marley', slug: 'bob-marley-icon', category: 'comic-book-icons' },
+    { _id: 'I2', title: 'Bruce Lee', slug: 'bruce-lee', category: 'comic-book-icons' },
+    { _id: 'I3', title: 'Frida Kahlo', slug: 'frida-kahlo-icon', category: 'comic-book-icons' },
+    { _id: 'drafts.D1', title: 'Draft Only', slug: 'draft-only', category: 'comic-book-covers', sortOrder: 72 },
+    { _id: 'I4', title: 'Clash', slug: 'taken-cover', category: 'comic-book-icons' },
+    { _id: 'I5', title: 'Taken', slug: 'taken', category: 'comic-book-icons' },
+  ];
+  const chk = (title) => duplicateCheck({ title, category: 'comic-book-covers', products: catalogue });
+  const same = chk('bob marley');
+  ok(!same.ok && same.conflict.id === 'C1' && /Replace with Product ID C1/.test(same.reason), 'same title, same category (any case): refused, names the id', same.reason);
+  const draftDup = chk('DRAFT ONLY');
+  ok(!draftDup.ok && draftDup.conflict.id === 'D1' && draftDup.conflict.draft, 'a draft-only product counts, by its base id');
+  ok(chk('Frida Kahlo').ok && chk('Frida Kahlo').slug === 'frida-kahlo-cover' && chk('Frida Kahlo').bare === 'frida-kahlo',
+    'an icon with the same title: the cover gets -cover (bob-marley-cover convention)', chk('Frida Kahlo').reason);
+  ok(chk('Bruce Lee').slug === 'bruce-lee-cover', 'the bare slug taken in another category: -cover too');
+  ok(!chk('Taken').ok && /taken-cover is already taken/.test(chk('Taken').reason), 'and the -cover slug taken as well: refused, never a third guess');
+  const fresh = chk('Brand New Person');
+  ok(fresh.ok && fresh.slug === 'brand-new-person' && !fresh.suffixed, 'a new name: studio-save\'s own slug, no suffix', fresh.reason);
+  ok(!duplicateCheck({ title: 'X', category: 'comic-book-covers', products: [{ _id: 'Z', title: 'Y', slug: 'X', category: 'comic-book-covers' }] }).ok,
+    'slugs compare case-insensitively');
+
+  /* The copy patch. */
+  const blankRow = { Description: '', 'SEO title': '', 'SEO description': '' };
+  const tpl = copyPatch({ row: blankRow, title: 'Frida Kahlo', category: 'comic-book-covers', products: catalogue });
+  ok(tpl.setIfMissing.description === COVER_TEMPLATES.description('Frida Kahlo') && tpl.sources.description === 'template',
+    'no sheet copy: the covers\' description template, setIfMissing');
+  ok(tpl.setIfMissing['seo.metaTitle'] === 'Frida Kahlo | Comic Cover Art UK' && /^Frida Kahlo reimagined as a dramatic/.test(tpl.setIfMissing['seo.metaDescription']),
+    'and their SEO templates');
+  ok(tpl.setIfMissing.sortOrder === 73 && tpl.setIfMissing.accentColor === '#EC008C' && tpl.setIfMissing.featured === false
+    && Array.isArray(tpl.setIfMissing.tags), 'category structure: next sortOrder (drafts counted), accent, featured, tags', JSON.stringify(tpl.setIfMissing.sortOrder));
+  ok(Object.keys(tpl.set).length === 0, 'nothing is SET when the sheet is blank');
+  ok(JSON.stringify(tpl.ops[0]) === '{"setIfMissing":{"seo":{}}}', 'seo exists before seo.* is written (first operation)');
+  const filled = copyPatch({ row: { Description: 'Hand written.', 'SEO title': 'Frida | Art', 'SEO description': '' },
+    title: 'Frida Kahlo', category: 'comic-book-covers', products: catalogue });
+  ok(filled.set.description === 'Hand written.' && filled.set['seo.metaTitle'] === 'Frida | Art'
+    && filled.sources.description === 'sheet' && filled.sources['seo.metaDescription'] === 'template',
+    'sheet columns, where filled, are SET; the rest stay templates');
+  ok(filled.ops.map((o) => Object.keys(o)[0]).join() === 'setIfMissing,setIfMissing,set', 'operations: seo, defaults, then the sheet');
+  ok(!Object.keys(copyPatch({ row: blankRow, title: 'T', category: 'comic-book-strips', products: [] }).setIfMissing).length,
+    'no cover templates for another category (nothing invented)');
+  const creates = studioSaveCreates({ title: 'Frida Kahlo', category: 'comic-book-covers' });
+  ok(creates.slug === 'frida-kahlo' && creates.isPersonalised === false && !('price' in creates) && !('description' in creates),
+    'what studio-save sets on a new product, as reported (no price, no description)');
+
+  const drRow = { 'Product ID': '', Cover: 'Frida Kahlo' };
+  const dr = dryRunReport({ row: drRow, svg: '<svg/>', recipe, uploads: { art: { name: 'a.png', bytes: 3 } }, route: { mode: 'create' } });
+  ok(dr.mode === 'create' && dr.productId === null && dr.fields.join() === 'title,sceneSvg,recipe,upload:art', 'dryRunReport: a create, its fields');
 }
 
 /* ───────────────────────────────────────────── 6. the render */
@@ -677,9 +792,16 @@ if (buildOk) {
       const fetchImpl = async (...a) => { spy.push(String(a[0])); throw new Error('nothing may be sent'); };
       const quiet = () => {};
       const findFace = () => ({ face: { x: 330, y: 170, w: 280, h: 330, score: 0.9 }, faces: [{}] });
+      /* A dry run reads Sanity (the target's details, the duplicate check) and
+         writes nothing; this stub has no write method at all. */
+      const reads = [];
+      const readOnly = {
+        getDocument: async (id) => { reads.push(id); return id === 'PRODUCT1' ? { _id: 'PRODUCT1', title: 'Fixture One', slug: { current: 'fixture-one' }, category: 'comic-book-covers' } : null; },
+        products: async () => { reads.push('products'); return []; },
+      };
       try {
         const dry = await main(['--csv', csv, '--art-root', artRoot, '--out', path.join(TMP, 'out-dry', 'run1'),
-          '--save', '--dry-run'], { log: quiet, fetchImpl, findFace });
+          '--save', '--dry-run'], { log: quiet, fetchImpl, findFace, sanity: readOnly });
         const one = dry.rows.find((r) => r.slug === 'fixture-one'), two = dry.rows.find((r) => r.slug === 'fixture-two');
         ok(one.result === 'ok' && one.wouldSend && one.wouldSend.productId === 'PRODUCT1', 'dry run: the approved row is built and reported',
           one.result === 'ok' ? `upload ${one.wouldSend.uploads[0].bytes} bytes, title "${one.wouldSend.title}"` : one.detail);
@@ -743,6 +865,124 @@ if (buildOk) {
         ok(t2.padding === null && t2.placement === 'override' && !fs.existsSync(path.join(outT, 'padded', 'tall-two-padded.png')),
           'Zoom / OffsetX / OffsetY filled: no padding', `${t2.placement}`);
         ok(t1.burst.mode === 'auto' && !t1.burst.pair.includes('#00b140'), 'auto burst never picks green', t1.burst.names.join('/'));
+
+        /* ─────────────────────────────── 11. create mode, through main() */
+        say('\n11. blank Product ID: CREATE (dry run, live against stubs, ids file honoured), duplicates refused');
+        for (const name of ['Frida Kahlo', 'Bob Marley']) {
+          fs.mkdirSync(path.join(artRoot, name), { recursive: true });
+          await fixturePng(path.join(artRoot, name, 'one-cutout.png'));
+        }
+        const cdir = fs.mkdtempSync(path.join(TMP, 'create-'));
+        const ccsv = path.join(cdir, 'Cover Sheet.csv');
+        fs.writeFileSync(ccsv, [`${head},Description,SEO title,SEO description`,
+          'Frida Kahlo,Art ready,TRUE,Cap,— Frida,,,one-cutout.png,KA-POW!,EXCLUSIVE,1,PAGE SPECIAL,LAUNCH,4.99,auto,frida-kahlo,,Painted by hand.,,',
+          'Bob Marley,Art ready,TRUE,Cap,,,,one-cutout.png,KA-POW!,EXCLUSIVE,1,PAGE SPECIAL,LAUNCH,4.99,auto,bob-marley-new,,,,',
+          'Fixture One,Art ready,TRUE,Cap,,,,one-cutout.png,KA-POW!,EXCLUSIVE,1,PAGE SPECIAL,LAUNCH,4.99,auto,fixture-one,PRODUCT1,,,',
+        ].join('\n'));
+        const idsPath = path.join(cdir, 'Cover Sheet.ids.csv');
+
+        /* One fake catalogue for every run: documents gain a history entry, a
+           listing and a print file each time studio-save is "called". */
+        const catalogue = [
+          { _id: 'C1', title: 'Bob Marley', slug: 'bob-marley-cover', category: 'comic-book-covers', sortOrder: 6 },
+          { _id: 'I1', title: 'Frida Kahlo', slug: 'frida-kahlo-icon', category: 'comic-book-icons' },
+          { _id: 'PRODUCT1', title: 'Fixture One', slug: 'fixture-one', category: 'comic-book-covers', sortOrder: 9 },
+        ];
+        const version = new Map([['PRODUCT1', 0]]);
+        const docFor = (id) => {
+          const v = version.get(id);
+          if (v === undefined) return null;
+          const p = catalogue.find((c) => c._id === id) || { title: id };
+          return { _id: id, title: p.title, slug: { current: p.slug }, category: p.category,
+            artworkHistory: Array.from({ length: v }, (_, k) => ({ _key: `h${k}`, sceneId: id })),
+            images: v ? [{ _key: 'listing', asset: { _ref: `L${v}` } }] : [], printFile: v ? { asset: { _ref: `F${v}` } } : undefined };
+        };
+        const patches = [];
+        const fakeSanity = {
+          getDocument: async (id) => docFor(String(id).replace(/^drafts\./, '')),
+          products: async () => catalogue.slice(),
+          patchDraft: async (id, ops) => { patches.push({ id, ops }); },
+        };
+        const posts = [];
+        const stubFetch = async (url, init) => {
+          const u = String(url);
+          if (!u.endsWith('/api/studio-save')) throw new Error(`unexpected ${u}`);
+          const f = Object.fromEntries([...init.body.entries()].map(([k, v]) => [k, String(v)]));
+          posts.push(f);
+          const r = (b) => ({ status: 200, ok: true, text: async () => JSON.stringify(b) });
+          if (f.productId) {
+            version.set(f.productId, (version.get(f.productId) || 0) + 1);
+            return r({ ok: true, mode: 'replace', id: f.productId, docId: `drafts.${f.productId}`, wrote: 'updated the draft' });
+          }
+          const id = 'studio-' + 'c'.repeat(24);
+          version.set(id, 1);
+          catalogue.push({ _id: `drafts.${id}`, title: f.title, slug: 'frida-kahlo', category: 'comic-book-covers' });
+          return r({ ok: true, mode: 'create', id, docId: `drafts.${id}`, title: f.title, category: 'comic-book-covers', wrote: 'created a new draft product' });
+        };
+
+        const lines = [];
+        const capture = (s) => lines.push(String(s));
+        const cdry = await main(['--csv', ccsv, '--art-root', artRoot, '--out', path.join(cdir, 'out', 'dry'), '--save', '--dry-run'],
+          { log: capture, fetchImpl: stubFetch, findFace, sanity: { getDocument: fakeSanity.getDocument, products: fakeSanity.products } });
+        const [fk, bm, f1] = ['frida-kahlo', 'bob-marley-new', 'fixture-one'].map((s) => cdry.rows.find((r) => r.slug === s));
+        const out = lines.join('\n');
+        ok(fk.result === 'ok' && fk.mode === 'create' && fk.wouldSend.create.slug === 'frida-kahlo-cover' && fk.wouldSend.productId === null,
+          'dry run: blank Product ID is a CREATE, slug frida-kahlo-cover (an icon has the name)', fk.detail);
+        ok(/CREATE {3}frida-kahlo — title "Frida Kahlo" {2}slug frida-kahlo-cover {2}category comic-book-covers/.test(out)
+          && /duplicate check: no duplicate; "Frida Kahlo" exists as frida-kahlo-icon/.test(out),
+          'dry run prints CREATE, title, slug, category and the duplicate check');
+        ok(/slug frida-kahlo -> frida-kahlo-cover/.test(out) && /setIfMissing +description/.test(out) === false
+          && /set +description +"Painted by hand\." +\[sheet\]/.test(out) && /setIfMissing +seo\.metaTitle +"Frida Kahlo \| Comic Cover Art UK" +\[template\]/.test(out),
+          'and the slug patch and the copy patch, each value with its source');
+        ok(/studio-save sets: title=Frida Kahlo {2}slug=frida-kahlo {2}category=comic-book-covers {2}isPersonalised=false/.test(out),
+          'and exactly what studio-save itself sets');
+        ok(bm.result === 'refused' && bm.mode === 'create' && /refused, not created: comic-book-covers already has this title/.test(bm.detail)
+          && /Replace with Product ID C1/.test(bm.detail), 'a blank-ID row whose title exists is refused and pointed at the Replace', bm.detail);
+        ok(f1.result === 'ok' && f1.mode === 'replace' && /REPLACE {2}fixture-one — "Fixture One" {2}slug fixture-one/.test(out), 'a filled Product ID is a REPLACE');
+        ok(posts.length === 0 && patches.length === 0 && !fs.existsSync(idsPath), 'dry run: nothing posted, nothing patched, no ids file');
+
+        /* LIVE, against a fake site (studio-upload) and stubbed studio-save and Sanity. */
+        process.env.CSC_INTERNAL_SECRET = 'test-only';
+        const fakeSite = await startServer({ mode: 'stub', secret: 'test-only' });
+        try {
+          const live1 = await main(['--csv', ccsv, '--art-root', artRoot, '--out', path.join(cdir, 'out', 'live1'), '--save', '--site', fakeSite.origin],
+            { log: quiet, fetchImpl: stubFetch, findFace, sanity: fakeSanity });
+          const [lf, lb, l1] = ['frida-kahlo', 'bob-marley-new', 'fixture-one'].map((s) => live1.rows.find((r) => r.slug === s));
+          const createPost = posts.find((p) => !p.productId);
+          ok(lf.result === 'ok' && lf.created && lf.created.id === 'studio-' + 'c'.repeat(24), 'live: the new subject was created', lf.detail);
+          ok(createPost && createPost.title === 'Frida Kahlo' && Object.keys(createPost).join() === 'title,sceneSvg,recipe,upload:art',
+            'live: POSTed exactly as Save as product does', createPost && Object.keys(createPost).join());
+          ok(readIds(idsPath).get('frida-kahlo')?.id === lf.created.id, 'the new id is in Cover Sheet.ids.csv beside the sheet');
+          const runLog = JSON.parse(fs.readFileSync(live1.runFile, 'utf8'));
+          ok(runLog.rows.find((r) => r.slug === 'frida-kahlo').created.id === lf.created.id, 'and in the run log');
+          ok(patches.length === 2 && patches.every((p) => p.id === `drafts.${lf.created.id}`), 'two patches, both on the new DRAFT',
+            patches.map((p) => p.id).join(' '));
+          ok(JSON.stringify(patches[0].ops) === '[{"set":{"slug":{"_type":"slug","current":"frida-kahlo-cover"}}}]', 'first the -cover slug');
+          const copyOps = patches[1].ops;
+          ok(copyOps.at(-1).set && copyOps.at(-1).set.description === 'Painted by hand.' && copyOps[1].setIfMissing['seo.metaTitle'] === 'Frida Kahlo | Comic Cover Art UK'
+            && copyOps[1].setIfMissing.sortOrder === 10, 'then, after the render, the copy: sheet Description SET, templates and sortOrder setIfMissing');
+          ok(lb.result === 'refused' && /refused/.test(lb.detail) && posts.filter((p) => p.title === 'Bob Marley').length === 0, 'live: the duplicate was never sent');
+          ok(l1.result === 'ok' && posts.some((p) => p.productId === 'PRODUCT1'), 'live: the REPLACE row replaced as before');
+          ok(posts.length === 2, 'two studio-save calls in all', posts.length);
+
+          /* Again: the sheet still has a blank Product ID. Without --force the
+             row is done; with it, it is a Replace of the product made above. */
+          const live2 = await main(['--csv', ccsv, '--art-root', artRoot, '--out', path.join(cdir, 'out', 'live2'), '--save', '--site', fakeSite.origin,
+            '--only', 'frida-kahlo'], { log: quiet, fetchImpl: stubFetch, findFace, sanity: fakeSanity });
+          ok(live2.rows[0].result === 'skipped' && /already replaced/.test(live2.rows[0].detail), 'run again: already done, skipped');
+          const before3 = posts.length;
+          const lines3 = [];
+          const live3 = await main(['--csv', ccsv, '--art-root', artRoot, '--out', path.join(cdir, 'out', 'live3'), '--save', '--site', fakeSite.origin,
+            '--only', 'frida-kahlo', '--force'], { log: (s) => lines3.push(String(s)), fetchImpl: stubFetch, findFace, sanity: fakeSanity });
+          const r3 = live3.rows[0];
+          ok(r3.result === 'ok' && r3.mode === 'replace' && !r3.created && posts.length === before3 + 1 && posts.at(-1).productId === lf.created.id,
+            'with --force: a REPLACE of the id in the ids file, never a second create', `${r3.mode} ${posts.at(-1).productId}`);
+          ok(/Product ID is still blank in the sheet/.test(r3.warning || '') && lines3.some((l) => /WARNING frida-kahlo/.test(l)),
+            'and a warning that the sheet\'s Product ID is still blank');
+          ok(readIds(idsPath).size === 1 && patches.length === 2, 'ids file unchanged; no copy patch on a replace');
+        } finally {
+          await fakeSite.close();
+        }
       } finally {
         globalThis.fetch = realFetch;
       }
