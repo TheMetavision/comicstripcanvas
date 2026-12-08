@@ -34,6 +34,11 @@ import {
   REPO, DIST, startServer, launch, openStudio, main, checkBuild, detectFace,
 } from './compose.mjs';
 import {
+  STRIP_PANELS, isStill, listStills, naturalCompare, pickStills, hungarian, hamming, picksFileFor, writePicks, readPicks,
+  parsePanelsCell, styledFor, styleCommand, stripBackground, parseBackground, planPanelCrop, stripSlugCheck, polygonOf,
+  MIN_SHORT_SIDE,
+} from './compose-strips.mjs';
+import {
   COVER_SUBJECT_FIT, COVER_FACE_FIT, alphaBounds, scaleBounds, fitCutout, polygonTopAt, topOver, fitFace,
   placeCover, padForFace, protectedZone, landmarksOf, maxTitleNudge, polygonBottomAt, ZONE_MARGIN, EYE_HALF, CAPTION_GAP,
 } from '../../src/scripts/subject-fit.js';
@@ -308,8 +313,8 @@ say('\n5b. create or replace: routing, ids file, duplicates, the create request,
     && filled.sources.description === 'sheet' && filled.sources['seo.metaDescription'] === 'template',
     'sheet columns, where filled, are SET; the rest stay templates');
   ok(filled.ops.map((o) => Object.keys(o)[0]).join() === 'setIfMissing,setIfMissing,set', 'operations: seo, defaults, then the sheet');
-  ok(!Object.keys(copyPatch({ row: blankRow, title: 'T', category: 'comic-book-strips', products: [] }).setIfMissing).length,
-    'no cover templates for another category (nothing invented)');
+  ok(!Object.keys(copyPatch({ row: blankRow, title: 'T', category: 'personalised', products: [] }).setIfMissing).length,
+    'no templates for a category without a convention (nothing invented)');
   const creates = studioSaveCreates({ title: 'Frida Kahlo', category: 'comic-book-covers' });
   ok(creates.slug === 'frida-kahlo' && creates.isPersonalised === false && !('price' in creates) && !('description' in creates),
     'what studio-save sets on a new product, as reported (no price, no description)');
@@ -323,7 +328,7 @@ say('\n5b. create or replace: routing, ids file, duplicates, the create request,
 say('\n5c. icons: kind routing, the sheet, words, colours, placement order');
 {
   ok(kindOf() === 'covers' && kindOf('Icons') === 'icons', 'covers is the default kind; --kind icons is recognised');
-  ok(throws(() => kindOf('strips'), /covers or icons/), 'an unknown kind is refused');
+  ok(throws(() => kindOf('posters'), /covers, icons, strips/), 'an unknown kind is refused');
   const coverCsv = 'Cover,Status,Approved,Caption 1,Caption 2,Issue date,Artwork in folder,Title,Masthead,Issue no.,Page count,Launch,Price,Burst colour,Slug,Product ID\n'
     + 'Che,Art ready,TRUE,a,b,c,x-cutout.png,T,M,1,P,L,4.99,auto,che,P1\n';
   ok(JSON.stringify(readKindSheet(coverCsv, 'covers')) === JSON.stringify(readSheet(coverCsv)), 'covers read exactly as before (readSheet)');
@@ -422,6 +427,101 @@ say('\n5c. icons: kind routing, the sheet, words, colours, placement order');
   const icopy = copyPatch({ row: {}, title: 'Ben Stokes', category: 'comic-book-icons', products: [{ category: 'comic-book-icons', sortOrder: 333 }] });
   ok(icopy.setIfMissing.description === ICON_TEMPLATES.description('Ben Stokes') && icopy.setIfMissing['seo.metaTitle'] === 'Ben Stokes | Comic Icon Art UK'
     && icopy.setIfMissing.accentColor === '#FFF200' && icopy.setIfMissing.sortOrder === 334, 'a new icon gets the icons\' templates and the next sortOrder');
+}
+
+/* ───────────────────────────────────────────── 5d. strips, no browser */
+say('\n5d. strips: stills, picking, styled copies, background, crops, slugs');
+{
+  ok(kindOf('strips') === 'strips' && titleOf({ 'Product title': 'Back To The Future', 'Strip folder': 'BTTF' }, 'strips') === 'Back To The Future',
+    '--kind strips; the title is Product title, not the folder');
+  ok(STRIP_PANELS.length === 12 && STRIP_PANELS.every((p) => p.aspect > 1.5 && p.poly.length >= 5), 'twelve panels from paths.json, every one wide', STRIP_PANELS.map((p) => p.aspect.toFixed(2)).join(' '));
+  ok(!isStill('ComicStrip(Web).jpg') && !isStill('Mug_mockup_Front-view_11oz.jpg') && !isStill('ComicStrip.psd') && isStill('Photo 01-07-2020, 23 35 31.jpg') && isStill('7.JPG'),
+    'the finished strip, mug and mockups are not stills');
+  const fakeDir = ['10.jpg', '2.jpg', '1.jpg', 'ComicStrip.jpg', 'notes.txt', 'IMG_5522.JPG'].map((name) => ({ name, isFile: () => true }));
+  ok(listStills('x', () => fakeDir).join() === '1.jpg,2.jpg,10.jpg,IMG_5522.JPG', 'stills in natural filename order (2 before 10)');
+
+  /* Picking. 16 candidates, all wide unless set: one too small, one a
+     near-duplicate of its neighbour (the worse of the two goes), two tall. */
+  const hash = (i) => crypto.createHash('md5').update(`still-${i}`).digest('hex').slice(0, 16);
+  const still = (i, o = {}) => ({ file: `F:/s/${String(i).padStart(2, '0')}.jpg`, width: 1500, height: 1000, phash: hash(i),
+    sharpness: 500 + i * 10, brightness: 0.45, clipped: 0, faces: [], ...o });
+  const cands = Array.from({ length: 16 }, (_, i) => still(i + 1));
+  cands[2] = still(3, { width: 900, height: 600 });                      // under 700 on the short side
+  cands[5] = still(6, { phash: hash(5).replace(/^./, (c) => (parseInt(c, 16) ^ 1).toString(16)), sharpness: 10 }); // twin of 05, softer
+  cands[8] = still(9, { width: 1000, height: 1500 });                    // tall
+  cands[12] = still(13, { width: 1000, height: 1600 });                  // tall
+  ok(hamming(cands[4].phash, cands[5].phash) <= 10, 'fixture: 05 and 06 hash as near-duplicates', hamming(cands[4].phash, cands[5].phash));
+  const pk = pickStills(cands);
+  const names = pk.picks.map((p) => p.file);
+  ok(pk.dropped.some((d) => d.file.endsWith('03.jpg') && /under 700/.test(d.why)), 'a still under 700 px on its short side is dropped');
+  ok(pk.dropped.some((d) => d.file.endsWith('06.jpg') && /near-duplicate of 05\.jpg/.test(d.why)), 'a near-duplicate is dropped, keeping the better');
+  ok(!names.includes('09.jpg') && !names.includes('13.jpg'), 'tall stills are left out while there are wide ones to use (every panel is wide)');
+  ok(names.length === 12 && names.every((n, i) => i === 0 || naturalCompare(names[i - 1], n) < 0) && !pk.swaps.length,
+    'story order kept when the shapes do not ask otherwise', names.join(' '));
+  /* Two neighbours whose shapes suit each other's panels: panel 11 is the
+     widest (3.43), 12 much less (1.84). */
+  const shaped = Array.from({ length: 12 }, (_, i) => still(i + 1, { width: 1840, height: 1000 }));
+  shaped[10] = still(11, { width: 1840, height: 1000 }); shaped[11] = still(12, { width: 3400, height: 1000 });
+  const sw = pickStills(shaped);
+  ok(sw.picks[10].file === '12.jpg' && sw.picks[11].file === '11.jpg' && sw.swaps.length === 2, 'order breaks only where the shape asks: 11 and 12 trade panels',
+    sw.picks.map((p) => p.file).join(' '));
+  ok(pickStills(cands.slice(0, 8)).error && /only \d+ usable/.test(pickStills(cands.slice(0, 8)).error), 'fewer than twelve usable stills: an error, not a padded pick');
+  const hg = hungarian([[4, 1, 3], [2, 0, 5], [3, 2, 2]]);
+  ok(hg.join() === '1,0,2', 'the assignment is the cheapest one', hg.join());
+
+  /* The picks file and the Panels cell. */
+  const pdir = fs.mkdtempSync(path.join(TMP, 'picks-'));
+  const pf = picksFileFor(path.join(pdir, 'strips-refresh.csv'));
+  ok(path.basename(pf) === 'strips-refresh.picks.csv', 'picks sit beside the sheet as <name>.picks.csv');
+  writePicks(pf, 'Ghostbusters', ['a.jpg', 'b, c.jpg']); writePicks(pf, 'Taxi Driver', ['1.jpg']); writePicks(pf, 'Ghostbusters', ['z.jpg']);
+  const rp = readPicks(pf);
+  ok(rp.get('Ghostbusters').join() === 'z.jpg' && rp.get('Taxi Driver').join() === '1.jpg', 'a strip\'s picks are replaced, others kept');
+  ok(parsePanelsCell(Array.from({ length: 12 }, (_, i) => `${i}.jpg`).join('; ')).length === 12 && parsePanelsCell('') === null, 'Panels: twelve ;-separated, or blank');
+  ok(throws(() => parsePanelsCell('a.jpg;b.jpg'), /needs 12/), 'anything but twelve is refused');
+
+  /* Styled copies. */
+  const has = (set) => (p) => set.has(p.replace(/\\/g, '/'));
+  ok(styledFor('F:/s', 'Photo 1.jpg', has(new Set(['F:/s/styled/Photo 1.png']))).replace(/\\/g, '/') === 'F:/s/styled/Photo 1.png', 'styled\\<same stem>.png');
+  ok(styledFor('F:/s', 'Photo 1.jpg', has(new Set(['F:/s/styled/photo-1/styled-2k.png']))).replace(/\\/g, '/') === 'F:/s/styled/photo-1/styled-2k.png',
+    'or what style.mjs writes: styled\\<slug>\\styled-2k.png');
+  ok(styledFor('F:/s', 'Photo 1.jpg', () => false) === null, 'none: null');
+  ok(/style\.mjs --in "F:[\\/]s" --out "F:[\\/]s[\\/]styled" --only photo-1,img-5522$/.test(styleCommand('F:/s', ['Photo 1.jpg', 'IMG_5522.JPG'])),
+    'the style command styles exactly those files at 2K into styled', styleCommand('F:/s', ['Photo 1.jpg', 'IMG_5522.JPG']));
+
+  /* Background. */
+  const red = stripBackground(0, 'ghostbusters');
+  const hueOfHex = (hex) => hueChroma(...[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))).h;
+  ok(!red.candidates.includes('red') && red.candidates.every((n) => { const c = COMIC_PALETTE.find((x) => x.name === n); return Math.min(Math.abs(hueOfHex(c.hex)), 360 - Math.abs(hueOfHex(c.hex))) >= 30; }),
+    'auto: only palette colours 30°+ from the dominant hue', red.candidates.join(' '));
+  ok(JSON.stringify(stripBackground(0, 'ghostbusters')) === JSON.stringify(red) && red.candidates.includes(red.name), 'stable by slug, and one of them');
+  ok(new Set(['a', 'b', 'c', 'd', 'e', 'f'].map((s2) => stripBackground(0, s2).name)).size > 1, 'and varies across strips');
+  ok(stripBackground(null, 'x').candidates.length === COMIC_PALETTE.length, 'a grey strip: the whole palette');
+  ok(parseBackground('auto').mode === 'auto' && parseBackground('#123ABC').value === '#123abc' && throws(() => parseBackground('blue')), 'a hex overrides; anything else is refused');
+
+  /* Crops: a plain rectangular panel 2000x1000; a 1200x1200 picture is cover-fit
+     to 2000x2000, so it can pan 500 up or down. */
+  const rectPanel = { x: 0, y: 0, width: 2000, height: 1000, aspect: 2, poly: polygonOf('M0,0L2000,0L2000,1000L0,1000Z'), centroid: { x: 1000, y: 500 } };
+  const low = planPanelCrop({ natW: 1200, natH: 1200, panel: rectPanel, faces: [{ x: 500, y: 850, w: 200, h: 200, score: 0.9 }] });
+  ok(low.status === 'faces' && low.offsetY < 0 && !low.flag && low.marginKept, 'a face low in the picture: panned up until it sits inside, with its margin', JSON.stringify(low));
+  const big = planPanelCrop({ natW: 1200, natH: 1200, panel: rectPanel, faces: [{ x: 300, y: 100, w: 700, h: 700, score: 0.9 }] });
+  ok(big.flag && /cut by the panel edge/.test(big.flag), 'a face taller than the panel is flagged as cut', big.flag);
+  const sal = planPanelCrop({ natW: 1200, natH: 1200, panel: rectPanel, faces: [], saliency: { x: 600, y: 200 } });
+  ok(sal.status === 'saliency' && sal.offsetY > 0, 'no face: the saliency centre is brought towards the panel\'s centre', JSON.stringify(sal));
+  const two = planPanelCrop({ natW: 1200, natH: 1200, panel: rectPanel, faces: [{ x: 100, y: 100, w: 150, h: 150, score: 0.9 }, { x: 900, y: 1000, w: 150, h: 150, score: 0.9 }] });
+  ok(two.flag, 'two faces too far apart to share the panel: still flagged, never silently cut', two.flag);
+  const slanted = { ...STRIP_PANELS[3] };
+  const sp = planPanelCrop({ natW: 1500, natH: 1000, panel: slanted, faces: [{ x: 700, y: 400, w: 120, h: 140, score: 0.9 }] });
+  ok(sp.status === 'faces' && !sp.flag, 'on a real slanted panel too', JSON.stringify({ ox: sp.offsetX, oy: sp.offsetY, flag: sp.flag }));
+
+  /* Slugs and titles. */
+  const scat = [{ _id: 'I1', title: 'Billie Eilish', slug: 'billie-eilish', category: 'comic-book-icons' }];
+  const dupStrip = duplicateCheck({ title: 'Billie Eilish', category: 'comic-book-strips', products: scat });
+  ok(dupStrip.slug === 'billie-eilish-strip', 'a strip sharing a name gets -strip (billie-eilish-strip)');
+  ok(stripSlugCheck('billie-eilish-strip', dupStrip).ok && !stripSlugCheck('billie-eilish', dupStrip).ok, 'and must match the sheet\'s Slug', stripSlugCheck('billie-eilish', dupStrip).reason);
+  ok(stripSlugCheck('', dupStrip).ok, 'a blank Slug cell is not a mismatch');
+  const scopy = copyPatch({ row: {}, title: 'Taxi Driver', category: 'comic-book-strips', products: [{ category: 'comic-book-strips', sortOrder: 44 }] });
+  ok(scopy.setIfMissing['seo.metaTitle'] === 'Taxi Driver | Comic Strip Art UK' && scopy.setIfMissing.accentColor === '#00AEEF' && scopy.setIfMissing.sortOrder === 45,
+    'a new strip gets the strips\' templates and the next sortOrder');
 }
 
 /* ───────────────────────────────────────────── 6. the render */
@@ -1151,8 +1251,99 @@ if (buildOk) {
           && ta(rl).colours[0] === '#ffffff', 'landscape: palette quote box, hex attribution box, white text even on yellow');
         ok(tq(ru).value === 'Same words here.' && ta(ru).value === '— Someone', 'the words are the sheet\'s');
         ok(icons.rows.every((r) => r.result !== 'failed'), 'no failures', icons.rows.map((r) => `${r.slug}:${r.result}`).join(' '));
-        const bad = await main(['--kind', 'strips', '--csv', icsv], { log: quiet, fetchImpl, findFace: faceFor });
-        ok(bad.exitCode === 2, '--kind strips is refused before anything runs');
+        const bad = await main(['--kind', 'posters', '--csv', icsv], { log: quiet, fetchImpl, findFace: faceFor });
+        ok(bad.exitCode === 2, 'an unknown --kind is refused before anything runs');
+
+        /* ─────────────────────────────── 13. strips, through main() */
+        say('\n13. --kind strips: --pick, the styled-file rule, --raw watermark, layout, create/replace routing');
+        const sroot = path.join(TMP, 'strips');
+        const sdir = path.join(sroot, 'Fixture Strip');
+        fs.mkdirSync(sdir, { recursive: true });
+        const drawStill = async (file, w, h, seed) => {
+          const hue = (seed * 47) % 360, rects = Array.from({ length: 6 }, (_, k) => {
+            const x = ((seed * 131 + k * 211) % 80) / 100 * w, y = ((seed * 71 + k * 157) % 70) / 100 * h;
+            return `<rect x="${x}" y="${y}" width="${w / 5}" height="${h / 4}" fill="hsl(${(hue + k * 60) % 360},80%,${30 + (k * 9) % 40}%)"/>`;
+          }).join('');
+          await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="hsl(${hue},60%,50%)"/>${rects}</svg>`))
+            .jpeg({ quality: 90 }).toFile(file);
+        };
+        for (let i = 1; i <= 14; i++) await drawStill(path.join(sdir, `${String(i).padStart(2, '0')}.jpg`), 1500, 900, i);
+        await drawStill(path.join(sdir, '15.jpg'), 900, 500, 15);                      // under 700 on its short side
+        fs.copyFileSync(path.join(sdir, '04.jpg'), path.join(sdir, '04b.jpg'));      // a duplicate frame
+        await drawStill(path.join(sdir, 'ComicStrip.jpg'), 1500, 900, 99);            // the old strip: not a still
+        const shead = 'Strip folder,Product title,Status,Approved,Usable stills,"Panels (12, in order)",Background colour,Notes,Slug,Product ID';
+        const scsv = path.join(TMP, 'strips.csv');
+        const sheetRows = (panels = '') => [shead,
+          `Fixture Strip,Fixture Strip,New,TRUE,16,${panels},auto,,fixture-strip,`,
+          `Fixture Strip,Live Strip Title,Refresh (live),TRUE,16,${panels},#00aeef,,live-strip,PSTRIP`,
+          `Fixture Strip,Wrong Slug,New,TRUE,16,${panels},auto,,not-what-it-makes,`,
+        ].join('\n');
+        fs.writeFileSync(scsv, sheetRows());
+        const sheetBefore = fs.readFileSync(scsv, 'utf8');
+        const sout = (n) => path.join(TMP, 'out-strips', n);
+        const spick = await main(['--kind', 'strips', '--csv', scsv, '--art-root', sroot, '--pick', '--only', 'fixture-strip', '--out', sout('pick')], { log: quiet, fetchImpl, findFace });
+        const sp1 = spick.rows[0];
+        const picksFile = path.join(TMP, 'strips.picks.csv');
+        ok(spick.exitCode === 0 && sp1.result === 'ok' && sp1.picks.length === 12, '--pick proposes twelve', sp1.detail || '');
+        ok(sp1.candidates === 16 && !sp1.picks.some((p) => p.file === 'ComicStrip.jpg'), 'from the stills only (the old strip is not one)', `${sp1.candidates} candidates`);
+        ok(sp1.dropped.some((d) => d.file === '15.jpg' && /under 700/.test(d.why)) && sp1.dropped.some((d) => /^04b?\.jpg$/.test(d.file) && /near-duplicate/.test(d.why)),
+          'the small still and the duplicate frame are dropped', JSON.stringify(sp1.dropped));
+        ok(readPicks(picksFile).get('Fixture Strip').length === 12 && fs.existsSync(sp1.sheet), '<csv>.picks.csv written, and a pick sheet', sp1.sheet);
+        ok(fs.readFileSync(scsv, 'utf8') === sheetBefore, 'the sheet itself is never written');
+        ok(spick.apiCalls === undefined && outside.length === 0, 'no browser, no network');
+
+        const unst = await main(['--kind', 'strips', '--csv', scsv, '--art-root', sroot, '--only', 'fixture-strip', '--out', sout('unstyled')], { log: quiet, fetchImpl, findFace });
+        ok(unst.rows[0].result === 'refused' && /12 of 12 panels are not styled/.test(unst.rows[0].detail) && /style\.mjs --in/.test(unst.rows[0].detail),
+          'without styled copies the strip is refused, with the style command', unst.rows[0].detail.slice(0, 120));
+        const rawRun = await main(['--kind', 'strips', '--csv', scsv, '--art-root', sroot, '--only', 'fixture-strip', '--raw', '--out', sout('raw')], { log: quiet, fetchImpl, findFace });
+        const rr = rawRun.rows[0];
+        ok(rr.result === 'ok' && rr.raw && /UNSTYLED/.test(rr.detail) && rr.warnings.some((w) => /proposed picks/.test(w)), '--raw lays it out from the raw stills (proposed picks, said so)', rr.detail.slice(0, 160));
+        const rrec = JSON.parse(fs.readFileSync(path.join(sout('raw'), 'fixture-strip.recipe.json'), 'utf8'));
+        ok(rrec.template === 'strip' && rrec.panels.length === 12 && rrec.panels.every((p) => p.rawKey && !p.placeholder), 'twelve panels filled through the normal drop path');
+        ok(rrec.panels.every((p, i) => p.id === STRIP_PANELS[i].id) && rr.panels.every((p, i) => p.file === readPicks(picksFile).get('Fixture Strip')[i]),
+          'panel N holds pick N');
+        const redShare = async (file) => {
+          const { data, info } = await sharp(file).resize(400).raw().toBuffer({ resolveWithObject: true });
+          let n = 0;
+          for (let i = 0; i < data.length; i += info.channels) if (data[i] > 200 && data[i + 1] < 60 && data[i + 2] < 60) n++;
+          return n / (info.width * info.height);
+        };
+        const rawRed = await redShare(path.join(sout('raw'), 'fixture-strip.png'));
+
+        fs.mkdirSync(path.join(sdir, 'styled'), { recursive: true });
+        for (const f of readPicks(picksFile).get('Fixture Strip')) {
+          await sharp(path.join(sdir, f)).modulate({ saturation: 1.3 }).png().toFile(path.join(sdir, 'styled', `${path.basename(f, path.extname(f))}.png`));
+        }
+        const styledRun = await main(['--kind', 'strips', '--csv', scsv, '--art-root', sroot, '--only', 'fixture-strip', '--out', sout('styled')], { log: quiet, fetchImpl, findFace });
+        const sr = styledRun.rows[0];
+        const styledRed = await redShare(path.join(sout('styled'), 'fixture-strip.png'));
+        ok(sr.result === 'ok' && !sr.raw && sr.panels.every((p) => p.used.startsWith('styled')), 'with all twelve styled, the styled copies are laid out', sr.detail.slice(0, 120));
+        ok(rawRed > styledRed + 0.02, 'the --raw preview carries the red UNSTYLED watermark; the styled one does not', `${(rawRed * 100).toFixed(1)}% vs ${(styledRed * 100).toFixed(1)}% red`);
+        const srec = JSON.parse(fs.readFileSync(path.join(sout('styled'), 'fixture-strip.recipe.json'), 'utf8'));
+        ok(COMIC_PALETTE.some((c) => c.hex === sr.background.hex) && sr.background.mode === 'auto' && JSON.stringify(srec.background).toLowerCase().includes(sr.background.hex),
+          'auto background: a palette colour, in the recipe', `${sr.background.hex} (${sr.background.candidates.join(' ')})`);
+        ok(sr.panels.every((p) => ['faces', 'saliency'].includes(p.crop)), 'every panel cropped around faces or the saliency centre');
+
+        const rs = await main(['--kind', 'strips', '--csv', scsv, '--art-root', sroot, '--raw', '--save', '--out', sout('rs')], { log: quiet, fetchImpl, findFace });
+        const ps = await main(['--kind', 'strips', '--csv', scsv, '--art-root', sroot, '--pick', '--save', '--out', sout('ps')], { log: quiet, fetchImpl, findFace });
+        const pc = await main(['--csv', csv, '--art-root', artRoot, '--pick', '--out', sout('pc')], { log: quiet, fetchImpl, findFace });
+        ok(rs.exitCode === 2 && ps.exitCode === 2 && pc.exitCode === 2, '--raw and --pick never go with --save, and --pick is for strips only');
+
+        /* Save routing, dry run: Panels now filled in the sheet. */
+        fs.writeFileSync(scsv, sheetRows(readPicks(picksFile).get('Fixture Strip').join(';')));
+        const sReads = [];
+        const sSanity = {
+          getDocument: async (id) => { sReads.push(id); return id === 'PSTRIP' ? { _id: 'PSTRIP', title: 'Live Strip Title', slug: { current: 'live-strip' }, category: 'comic-book-strips' } : null; },
+          products: async () => [{ _id: 'I9', title: 'Wrong Slug', slug: 'wrong-slug', category: 'comic-book-icons' }],
+        };
+        const sdry = await main(['--kind', 'strips', '--csv', scsv, '--art-root', sroot, '--save', '--dry-run', '--out', sout('dry')], { log: quiet, fetchImpl, findFace, sanity: sSanity });
+        const [d1, d2, d3] = ['fixture-strip', 'live-strip', 'not-what-it-makes'].map((x) => sdry.rows.find((r) => r.slug === x));
+        ok(d1.result === 'ok' && d1.mode === 'create' && d1.wouldSend.create.title === 'Fixture Strip' && d1.wouldSend.create.slug === 'fixture-strip'
+          && d1.wouldSend.create.category === 'comic-book-strips', 'blank Product ID: CREATE, title from Product title, slug matching the sheet', d1.detail.slice(0, 100));
+        ok(d2.result === 'ok' && d2.mode === 'replace' && d2.wouldSend.productId === 'PSTRIP' && d2.target.slug === 'live-strip', 'Product ID set: REPLACE, slug untouched');
+        ok(d3.result === 'refused' && /sheet's Slug is not-what-it-makes but the product would be wrong-slug-strip/.test(d3.detail),
+          'a create whose slug would not match the sheet\'s is refused (and -strip where the name is shared)', d3.detail);
+        ok(spy.length === 0 && outside.length === 0, 'and nothing was sent');
       } finally {
         globalThis.fetch = realFetch;
       }

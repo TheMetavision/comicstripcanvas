@@ -65,9 +65,13 @@ import {
   chooseTitle, keyLineFor, idsFileFor, readIds, appendId, createdIds, routeRow, duplicateCheck, copyPatch,
   studioSaveCreates, CATEGORY_FOR_TEMPLATE,
   KINDS, kindOf, readKindSheet, titleOf, iconTemplateFor, resolveIconArt, iconText, iconColours,
-  ICON_DEFAULTS, planIconPlacement, faceSet, smallText, parseBoxColour, artworkColours,
+  ICON_DEFAULTS, planIconPlacement, faceSet, smallText, parseBoxColour, artworkColours, strongestHue,
 } from './compose-lib.mjs';
 import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
+import {
+  STRIP_PANELS, listStills, pickStills, picksFileFor, writePicks, readPicks, parsePanelsCell, styledFor,
+  styleCommand, stripBackground, parseBackground, planPanelCrop, stripSlugCheck,
+} from './compose-strips.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const REPO = path.resolve(HERE, '../..');
@@ -83,6 +87,7 @@ const STUDIO_PAGE = '/admin/studio/?t=cover';
 const STUDIO_TEMPLATE = 'cover';
 /* The icon studio: both icon templates, switched to the row's orientation. */
 const ICON_STUDIO_PAGE = '/admin/studio/?t=icon-portrait';
+const STRIP_STUDIO_PAGE = '/admin/studio/?t=strip';
 const PREVIEW_SECRET = 'compose-preview-not-a-secret';
 const PREVIEW_TALL = 1600;
 const FONT_DIR = path.join(REPO, 'tools/builder/renderer/_fonts');
@@ -98,11 +103,18 @@ const STATIC_MIME = {
 const HELP = `
 compose.mjs — lay catalogue covers out through the real studio builder
 
-  --kind <k>         covers (default) or icons. Icons read the Icons tab:
+  --kind <k>         covers (default), icons or strips. Icons read the Icons tab:
                      Subject, Orientation, Quote, Attribution, box colours
                      (auto | palette | #hex), one full picture per row
   --csv <file>       the sheet's export (required for covers; icons default to
                      ${KINDS.icons.csv})
+                     (strips default to ${KINDS.strips.csv})
+  --pick             strips: propose 12 stills for each row with a blank Panels
+                     cell -> <csv>.picks.csv and a pick sheet per strip. No
+                     styling, no browser, no network
+  --raw              strips: lay out from the raw stills, preview only,
+                     watermarked UNSTYLED. Without it every panel must have its
+                     styled copy in <Strip folder>\\styled\\
   --art-root <dir>   where each row's <Cover>\\ folder is
                      (default ${DEFAULT_ART_ROOT})
   --out <dir>        output folder (default <art-root>\\_compose\\<timestamp>)
@@ -441,6 +453,113 @@ export async function buildIcon(page, { fileUrl, name, template, text, colours, 
   return { placed: first.placed, plan, art: last.art, layout: last.layout, defaultLayout: first.layout, svg: last.svg, recipe: last.recipe };
 }
 
+/* ---------------------------------------------------------------- strips */
+
+const STILLS_PY = path.join(REPO, 'tools/builder/strip-stills.py');
+
+/** strip-stills.py over a list of files: size, hash, sharpness, exposure, saliency, faces. */
+export function measureStills(files, { spawn = require('node:child_process').spawnSync } = {}) {
+  if (!files.length) return [];
+  const r = spawn('python', [STILLS_PY, ...files], { encoding: 'utf8', maxBuffer: 1e8 });
+  if (r.error || r.status !== 0) {
+    throw new Error(`still analysis could not run (${r.error ? r.error.message : `exit ${r.status}: ${(r.stderr || '').trim().slice(-200)}`}) — needs python with opencv`);
+  }
+  return String(r.stdout).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+
+/** The strongest hue across every panel's picture, pooled (null for a grey strip). */
+export async function pooledHue(files) {
+  const sharp = require('sharp');
+  const bins = new Float64Array(36);
+  for (const f of files) {
+    const { data, info } = await sharp(f).resize(160, 160, { fit: 'inside' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    subjectHues(data, info.width, info.height).forEach((v, i) => { bins[i] += v; });
+  }
+  return strongestHue(bins);
+}
+
+/** "UNSTYLED" across a layout preview made from raw stills (--raw). */
+export async function watermark(png, text = 'UNSTYLED') {
+  const sharp = require('sharp');
+  const { width: w, height: h } = await sharp(png).metadata();
+  const size = Math.round(Math.min(w, h) / 5);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">
+    <g transform="rotate(-18 ${w / 2} ${h / 2})" font-family="Arial, Helvetica, sans-serif" font-weight="900"
+       font-size="${size}" text-anchor="middle" dominant-baseline="middle">
+      <text x="${w / 2}" y="${h / 2}" fill="none" stroke="#000000" stroke-opacity="0.55" stroke-width="${size / 9}">${text}</text>
+      <text x="${w / 2}" y="${h / 2}" fill="#ff0000" fill-opacity="0.72">${text}</text></g></svg>`;
+  return sharp(png).composite([{ input: Buffer.from(svg) }]).png().toBuffer();
+}
+
+/** Every candidate numbered, the chosen twelve ringed with their panel numbers. */
+export async function pickSheet(folder, candidates, picks, dropped, outFile) {
+  const sharp = require('sharp');
+  const cols = 6, cw = 300, chh = 210, pad = 14, cap = 34;
+  const names = candidates.map((m) => path.basename(m.file || m));
+  const all = [...names, ...dropped.map((d) => path.basename(d.file)).filter((n) => !names.includes(n))];
+  const rows = Math.ceil(all.length / cols);
+  const W = cols * (cw + pad) + pad, H = rows * (chh + cap + pad) + pad;
+  const panelOf = new Map(picks.map((p) => [p.file, p.panel]));
+  const why = new Map(dropped.map((d) => [path.basename(d.file), d.why]));
+  const layers = [];
+  for (let i = 0; i < all.length; i++) {
+    const x = pad + (i % cols) * (cw + pad), y = pad + Math.floor(i / cols) * (chh + cap + pad);
+    const buf = await sharp(path.join(folder, all[i])).resize(cw, chh, { fit: 'contain', background: '#222222' }).jpeg().toBuffer().catch(() => null);
+    if (buf) layers.push({ input: buf, left: x, top: y });
+    const n = panelOf.get(all[i]), d = why.get(all[i]);
+    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${cw}" height="${chh + cap}">
+      ${n ? `<rect x="3" y="3" width="${cw - 6}" height="${chh - 6}" fill="none" stroke="#ff2a2a" stroke-width="7" rx="10"/>
+        <circle cx="${cw - 30}" cy="30" r="24" fill="#ff2a2a"/><text x="${cw - 30}" y="39" font-size="26" font-family="Arial" font-weight="900" fill="#fff" text-anchor="middle">${n}</text>` : ''}
+      ${d ? `<rect width="${cw}" height="${chh}" fill="#000" fill-opacity="0.55"/>` : ''}
+      <rect x="0" y="0" width="38" height="28" fill="#000" fill-opacity="0.75"/><text x="19" y="21" font-size="18" font-family="Arial" font-weight="700" fill="#fff" text-anchor="middle">${i + 1}</text>
+      <text x="4" y="${chh + 15}" font-size="13" font-family="Arial" fill="#111">${esc(all[i].slice(0, 40))}</text>
+      <text x="4" y="${chh + 30}" font-size="12" font-family="Arial" fill="${d ? '#b00' : n ? '#c00' : '#555'}">${esc(d ? d.slice(0, 48) : n ? `panel ${n}` : '')}</text></svg>`;
+    layers.push({ input: Buffer.from(svg), left: x, top: y });
+  }
+  await sharp({ create: { width: W, height: H, channels: 3, background: '#f4f1ea' } }).composite(layers).jpeg({ quality: 85 }).toFile(outFile);
+  return outFile;
+}
+
+/**
+ * Build one STRIP through the hook: the strip template, each panel's picture
+ * dropped on its own panel (place(), the normal drop path), then each panel's
+ * zoom and offset from planPanelCrop, and the background. Only the crop and
+ * colour decisions are made here, from what the page reports back.
+ */
+export async function buildStrip(page, { files, offer, measured, background }) {
+  const placed = await page.evaluate(async (a) => {
+    const H = window.__cscStudio;
+    H.template('strip');
+    const out = [];
+    for (const p of a.panels) {
+      const blob = await (await fetch(p.url)).blob();
+      out.push(await H.placeFile(p.panel, new File([blob], p.name, { type: p.type })));
+    }
+    return out;
+  }, { panels: files.map((f, i) => ({ panel: STRIP_PANELS[i].id, url: offer(f), name: path.basename(f), type: MIME_BY_EXT[path.extname(f).toLowerCase()] || 'image/jpeg' })) });
+  const cut = placed.filter((p) => p.variant === 'cutout');
+  if (cut.length) throw new Error(`${cut.map((p) => p.panelId).join(', ')} taken as a cut-out (transparency) — a strip panel takes the full picture`);
+  const plans = placed.map((p, i) => {
+    const m = measured[i], k = p.natW / m.width;
+    const scale = (f) => ({ ...f, x: f.x * k, y: f.y * k, w: f.w * k, h: f.h * k });
+    return planPanelCrop({
+      natW: p.natW, natH: p.natH, panel: STRIP_PANELS[i],
+      faces: (m.faces || []).map(scale), saliency: m.saliency ? { x: m.saliency.x * k, y: m.saliency.y * k } : null,
+    });
+  });
+  const last = await page.evaluate((a) => {
+    const H = window.__cscStudio;
+    const arts = a.plans.map((p, i) => H.placeArt(a.ids[i], { zoom: p.zoom, offsetX: p.offsetX, offsetY: p.offsetY }));
+    const bg = H.setBg(a.bg);
+    const { svg, recipe } = H.exportDesign();
+    return { arts, bg, svg, recipe };
+  }, { plans, ids: STRIP_PANELS.map((p) => p.id), bg: background });
+  const mismatch = last.arts.map((a, i) => ({ i, a })).filter(({ a, i }) => Math.abs(a.panel.x - STRIP_PANELS[i].x) > 1 || Math.abs(a.panel.width - STRIP_PANELS[i].width) > 1);
+  if (mismatch.length) throw new Error(`the page's panels are not paths.json's (${mismatch.map((m) => STRIP_PANELS[m.i].id).join(', ')})`);
+  return { placed, plans, arts: last.arts, svg: last.svg, recipe: last.recipe };
+}
+
 /* ------------------------------------------------------------- rendering */
 
 /** The server's renderer, with each panel's key resolved to local bytes. */
@@ -539,6 +658,56 @@ function sanityClient({ write = false } = {}) {
 }
 
 /**
+ * --pick: propose twelve stills for every strip row whose Panels cell is
+ * blank. No browser, no network, no styling: it measures the folder's stills,
+ * chooses (compose-strips pickStills), writes <csv>.picks.csv beside the
+ * sheet and a numbered pick sheet per strip, and prints the style.mjs command
+ * for exactly those twelve. The sheet is never written: approved picks are
+ * copied into it by hand.
+ */
+export async function runPick({ plan, artRoot, outDir, csv, log = console.log, measure = measureStills }) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const picksFile = picksFileFor(csv);
+  const rows = [];
+  log(`\ncompose — strips, pick (proposals only; nothing is styled, sent or written to the sheet)`);
+  log(`  out    ${outDir}\n  picks  ${picksFile}\n`);
+  for (const item of plan) {
+    const { slug, row } = item;
+    const folderName = String(row['Strip folder'] || '').trim();
+    const rec = { slug, folder: folderName };
+    try {
+      if (!item.run) throw Object.assign(new Error(item.skip), { skip: true });
+      if (String(row['Panels (12, in order)'] || '').trim()) throw Object.assign(new Error('Panels already filled in the sheet'), { skip: true });
+      const folder = path.join(artRoot, folderName);
+      const names = listStills(folder);
+      const measured = measure(names.map((n) => path.join(folder, n)));
+      const res = pickStills(measured);
+      rec.candidates = names.length;
+      rec.dropped = res.dropped.map((d) => ({ file: path.basename(d.file), why: d.why }));
+      if (res.error) throw new Error(res.error);
+      rec.picks = res.picks;
+      rec.swaps = res.swaps;
+      writePicks(picksFile, folderName, res.picks.map((p) => p.file));
+      rec.sheet = await pickSheet(folder, res.candidates.map((m) => m.file), res.picks, res.dropped, path.join(outDir, `${slug}-picks.jpg`));
+      rec.style = styleCommand(folder, res.picks.map((p) => p.file));
+      rows.push({ ...rec, result: 'ok' });
+      log(`  ${slug}: ${names.length} stills, ${res.dropped.length} dropped, 12 picked${res.swaps.length ? `, ${res.swaps.length} out of story order for shape` : ', story order kept'}`);
+      for (const p of res.picks) log(`    panel ${String(p.panel).padStart(2)}  ${p.file.padEnd(36)} q ${p.quality.toFixed(2)}  still ${p.aspect}  panel ${p.panelAspect}`);
+      for (const d of rec.dropped) log(`    dropped  ${d.file}: ${d.why}`);
+      for (const w of res.swaps) log(`    out of order  ${w.file}: story ${w.story} → panel ${w.panel} (shape)`);
+      log(`    pick sheet: ${rec.sheet}`);
+      log(`    style: ${rec.style}\n`);
+    } catch (e) {
+      rows.push({ ...rec, result: e.skip ? 'skipped' : 'failed', detail: e.message });
+      log(`  ${slug}: ${e.skip ? 'skipped' : 'FAILED'} — ${e.message}`);
+    }
+  }
+  const runFile = writeRunLog(outDir, { tool: 'compose', kind: 'strips', mode: 'pick', csv: path.resolve(csv), artRoot, picksFile, rows });
+  log(`  run log: ${runFile}`);
+  return { exitCode: rows.some((r) => r.result === 'failed') ? 1 : 0, rows, outDir, picksFile, runFile };
+}
+
+/**
  * The whole run. Exported so the tests can drive it with a stubbed fetch.
  * @returns {Promise<{exitCode, rows, runFile, outDir}>}
  */
@@ -548,6 +717,7 @@ export async function main(argv, {
   const { opts, errors } = parseArgs(argv, {
     csv: 'string', 'art-root': 'string', out: 'string', only: 'string', save: 'boolean',
     'dry-run': 'boolean', force: 'boolean', site: 'string', help: 'boolean', kind: 'string',
+    pick: 'boolean', raw: 'boolean',
   });
   if (opts.help) { log(HELP); return { exitCode: 0, rows: [] }; }
   let KIND;
@@ -560,6 +730,13 @@ export async function main(argv, {
     return { exitCode: 2, rows: [] };
   }
   const ICON = KIND === 'icons';
+  const STRIP = KIND === 'strips';
+  const PICK = !!opts.pick, RAW = !!opts.raw;
+  if ((PICK || RAW) && !STRIP) { log('  --pick and --raw are for --kind strips.'); return { exitCode: 2, rows: [] }; }
+  if ((PICK || RAW) && opts.save) {
+    log(`  --${PICK ? 'pick' : 'raw'} is preview only: it never goes with --save.`);
+    return { exitCode: 2, rows: [] };
+  }
 
   const SAVE = !!opts.save, DRY = !!opts['dry-run'], LIVE = SAVE && !DRY;
   const mode = SAVE ? (DRY ? 'save-dry-run' : 'save') : 'preview';
@@ -578,6 +755,8 @@ export async function main(argv, {
   const replaced = SAVE ? previouslyReplaced(logs) : new Set();
   const { plan, missing } = planRows(rows, { only: opts.only, save: SAVE, force: !!opts.force, replaced });
   if (missing.length) log(`  --only named ${missing.length} slug(s) no row has: ${missing.join(', ')}`);
+  if (PICK) return runPick({ plan, artRoot, outDir, csv: opts.csv, log });
+  const picksAll = STRIP ? readPicks(picksFileFor(opts.csv)) : new Map();
 
   /* Create or replace, decided before anything is built. ids.csv first, the
      run logs as a second record of the same thing. */
@@ -605,7 +784,7 @@ export async function main(argv, {
   const coverCategory = CATEGORY_FOR_TEMPLATE[STUDIO_TEMPLATE];
 
   fs.mkdirSync(outDir, { recursive: true });
-  log(`\ncompose — ${ICON ? 'icons, ' : ''}${mode}${LIVE ? ` → ${site}` : ''}`);
+  log(`\ncompose — ${ICON ? 'icons, ' : STRIP ? `strips${RAW ? ' (raw, unstyled)' : ''}, ` : ''}${mode}${LIVE ? ` → ${site}` : ''}`);
   log(`  csv      ${path.resolve(opts.csv)}`);
   log(`  art root ${artRoot}`);
   log(`  out      ${outDir}`);
@@ -630,7 +809,36 @@ export async function main(argv, {
       let session = null;
       try {
         let art, fields, burst, title, overrides, detected, iconArt, iconWords, iconCols, iconTemplate, iconArtColours;
-        if (ICON) {
+        let stripFolder, stripNames, stripFiles, bgWant;
+        if (STRIP) {
+          const folderName = String(row['Strip folder'] || '').trim();
+          if (!folderName) throw new Error('refused: the row has no Strip folder');
+          stripFolder = path.join(artRoot, folderName);
+          rec.warnings = [];
+          stripNames = parsePanelsCell(row['Panels (12, in order)']);
+          if (!stripNames) {
+            const proposed = picksAll.get(folderName);
+            if (!proposed || SAVE) {
+              throw new Error(`refused: Panels is blank — run --pick, approve the twelve, and copy them into the sheet${proposed ? ' (proposed picks are never saved)' : ''}`);
+            }
+            stripNames = proposed;
+            rec.warnings.push('Panels blank in the sheet: laid out from the proposed picks (not approved)');
+          }
+          const absent = stripNames.filter((n) => !fs.existsSync(path.join(stripFolder, n)));
+          if (absent.length) throw new Error(`refused: not in ${stripFolder}: ${absent.join(', ')}`);
+          const styled = stripNames.map((n) => styledFor(stripFolder, n));
+          const unstyled = stripNames.filter((n, i) => !styled[i]);
+          if (unstyled.length && !RAW) {
+            throw new Error(`refused: ${unstyled.length} of ${stripNames.length} panels are not styled (${unstyled.join(', ')}). `
+              + `Style them with: ${styleCommand(stripFolder, unstyled)}  — or pass --raw for an unstyled layout preview`);
+          }
+          stripFiles = RAW ? stripNames.map((n) => path.join(stripFolder, n)) : styled;
+          bgWant = parseBackground(row['Background colour']);
+          overrides = {};
+          detected = null;
+          rec.files = stripNames;
+          rec.raw = RAW;
+        } else if (ICON) {
           /* Refusals first: a blank quote or attribution never gets further. */
           iconTemplate = iconTemplateFor(row.Orientation);
           iconWords = iconText(row);
@@ -653,7 +861,7 @@ export async function main(argv, {
           rec.files = art.files;
           rec.cutout = art.cutoutPath;
         }
-        const category = ICON ? CATEGORY_FOR_TEMPLATE[iconTemplate] : coverCategory;
+        const category = STRIP ? CATEGORY_FOR_TEMPLATE.strip : ICON ? CATEGORY_FOR_TEMPLATE[iconTemplate] : coverCategory;
 
         /* CREATE or REPLACE, and for a create, may it be created at all.
            Settled before the build: a duplicate is refused before anything
@@ -676,6 +884,11 @@ export async function main(argv, {
             dup = duplicateCheck({ title: rec.title, category, products: await products() });
             rec.duplicateCheck = { ok: dup.ok, slug: dup.slug, bare: dup.bare, suffixed: !!dup.suffixed, reason: dup.reason, conflict: dup.conflict || null };
             if (!dup.ok) throw new Error(`refused, not created: ${dup.reason}`);
+            if (STRIP) {
+              const sc = stripSlugCheck(row.Slug, dup);
+              rec.duplicateCheck.sheetSlug = row.Slug || null;
+              if (!sc.ok) throw new Error(`refused, not created: ${sc.reason}`);
+            }
           }
         }
 
@@ -683,8 +896,32 @@ export async function main(argv, {
         if (LIVE) before = renderMarks(route.mode === 'replace' ? target : null);
 
         const t1 = Date.now();
-        let built, dropPath, needsPlacement;
-        if (ICON) {
+        let built, dropPath, needsPlacement, dropPaths = null;
+        if (STRIP) {
+          session = await openStudio(browser, server.origin, { secret, path: STRIP_STUDIO_PAGE });
+          const measured = measureStills(stripFiles);
+          const unreadable = measured.filter((m) => m.error);
+          if (unreadable.length) throw new Error(`could not read ${unreadable.map((m) => path.basename(m.file)).join(', ')}`);
+          const bg = bgWant.mode === 'hex' ? { mode: 'hex', hex: bgWant.value }
+            : { mode: 'auto', ...stripBackground(await pooledHue(stripFiles), slug) };
+          built = await buildStrip(session.page, { files: stripFiles, offer: (f) => server.offer(f), measured, background: bg.hex });
+          timings.build = Date.now() - t1;
+          dropPaths = Object.fromEntries(STRIP_PANELS.map((p, i) => [p.id, stripFiles[i]]));
+          dropPath = stripFiles[0];
+          rec.panels = built.plans.map((p, i) => ({
+            panel: i + 1, file: stripNames[i], used: path.relative(stripFolder, stripFiles[i]),
+            crop: p.status, faces: p.faces, marginKept: p.marginKept, offsetX: p.offsetX, offsetY: p.offsetY,
+            range: p.range, flag: p.flag,
+          }));
+          rec.background = bg;
+          const flagged = rec.panels.filter((p) => p.flag);
+          for (const p of flagged) rec.warnings.push(`panel ${p.panel} (${p.file}): ${p.flag}`);
+          rec.placement = flagged.length ? 'face-cut' : 'ok';
+          rec.placementReason = flagged.length ? `${flagged.length} panel(s) with a face cut by the edge` : null;
+          rec.sheetFlag = RAW ? 'UNSTYLED' : (flagged.length ? `FACE CUT: ${flagged.map((p) => p.panel).join(',')}` : null);
+          needsPlacement = false;
+          if (session.problems.length) rec.pageProblems = session.problems.slice(0, 8);
+        } else if (ICON) {
           session = await openStudio(browser, server.origin, { secret, path: ICON_STUDIO_PAGE });
           dropPath = iconArt.path;
           const faces = detected ? faceSet(detected) : [];
@@ -807,14 +1044,16 @@ export async function main(argv, {
         /* What would be (or was) uploaded, resolved to the local file. In
            preview the stub caught the bytes the page actually sent: if the
            page re-encoded them, those are the bytes that are rendered. */
-        const local = fs.readFileSync(dropPath);
         const imageBytes = {}, uploads = {};
         for (const [panel, key] of Object.entries(uploadKeys(built.recipe))) {
+          /* One file for a cover or an icon; one per panel on a strip. */
+          const from = (dropPaths && dropPaths[panel]) || dropPath;
+          const local = fs.readFileSync(from);
           const sent = server.stored.get(key);
           const buffer = sent && !sent.equals(local) ? sent : local;
           const ext = path.extname(key).toLowerCase();
-          imageBytes[panel] = { buffer, mime: MIME[ext] || MIME_BY_EXT[path.extname(dropPath).toLowerCase()] };
-          uploads[panel] = { name: path.basename(dropPath), bytes: buffer.length, reencoded: buffer !== local };
+          imageBytes[panel] = { buffer, mime: MIME[ext] || MIME_BY_EXT[path.extname(from).toLowerCase()] };
+          uploads[panel] = { name: path.basename(from), bytes: buffer.length, reencoded: buffer !== local };
         }
         rec.uploads = uploads;
 
@@ -823,11 +1062,12 @@ export async function main(argv, {
         fs.writeFileSync(path.join(outDir, `${slug}.recipe.json`), JSON.stringify(recipeOut, null, 1));
         fs.writeFileSync(path.join(outDir, `${slug}.scene.svg`), built.svg);
         const t2 = Date.now();
-        const png = await renderPreview({ svg: built.svg, recipe: built.recipe, origin: server.origin, imageBytes });
+        let png = await renderPreview({ svg: built.svg, recipe: built.recipe, origin: server.origin, imageBytes });
+        if (STRIP && RAW) png = await watermark(png);
         timings.render = Date.now() - t2;
         fs.writeFileSync(path.join(outDir, `${slug}.png`), png);
         sheet.push({ label: titleOf(row, KIND) || slug, png,
-          flag: needsPlacement ? 'CHECK PLACEMENT' : (rec.review ? 'NO FACE: REVIEW' : null) });
+          flag: needsPlacement ? 'CHECK PLACEMENT' : (rec.review ? 'NO FACE: REVIEW' : (rec.sheetFlag || null)) });
 
         if (SAVE && CATEGORY_FOR_TEMPLATE[built.recipe.template] !== category) {
           throw new Error(`the page built template "${built.recipe.template}", which studio-save files in `
@@ -933,7 +1173,17 @@ export async function main(argv, {
         }
 
         rec.timings = timings;
-        if (ICON) {
+        if (STRIP) {
+          results.push({
+            ...rec, result: 'ok', ms: Date.now() - t0,
+            detail: (rec.mode ? `${rec.mode.toUpperCase()}${rec.created ? ` ${rec.created.id}` : ''}: ` : '')
+              + (RAW ? 'UNSTYLED (raw stills), ' : '')
+              + `12 panels, faces in ${rec.panels.filter((p) => p.crop === 'faces').length}, saliency in ${rec.panels.filter((p) => p.crop === 'saliency').length}`
+              + `, background ${rec.background.hex} (${rec.background.mode}${rec.background.name ? ` ${rec.background.name}` : ''})`
+              + (rec.warnings.length ? `, WARN ${rec.warnings.join('; ')}` : '')
+              + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`,
+          });
+        } else if (ICON) {
           const c = rec.boxColours;
           results.push({
             ...rec, result: needsPlacement ? 'needs placement' : 'ok', ms: Date.now() - t0,

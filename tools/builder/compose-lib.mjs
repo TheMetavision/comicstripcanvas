@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { productSlug } from '../../netlify/functions/_shared/slug.mjs';
 import { CATEGORY_FOR_TEMPLATE } from '../../netlify/functions/_shared/catalogue-category.mjs';
+import { slugFor } from './_cli.mjs';
 
 export { productSlug, CATEGORY_FOR_TEMPLATE };
 
@@ -666,10 +667,25 @@ export const ICON_TEMPLATES = Object.freeze({
   tags: [],
 });
 
+/* And strips, read off the 8 live ones: one description, meta title and
+   meta description between them, accent #00AEEF on all 8, and "-strip" where
+   the name is shared (billie-eilish-strip, scarface-strip). */
+export const STRIP_TEMPLATES = Object.freeze({
+  description: (t) => `${t} captured in a dynamic multi-panel comic strip. Action, humour, and iconic moments brought `
+    + 'to life in classic comic-book storytelling style. Available as poster print, standard canvas, or gallery canvas.',
+  metaTitle: (t) => `${t} | Comic Strip Art UK`,
+  metaDescription: (t) => `${t} — bold multi-panel comic strip wall art. Canvas print, framed print or poster in 3 sizes `
+    + 'from £9.99. Made to order in the UK. Free P&P.',
+  accentColor: '#00AEEF',
+  featured: false,
+  tags: [],
+});
+
 /** Copy templates and slug suffix per category. A category not here gets neither. */
 export const CATEGORY_CONVENTIONS = Object.freeze({
   'comic-book-covers': { templates: COVER_TEMPLATES, suffix: '-cover' },
   'comic-book-icons': { templates: ICON_TEMPLATES, suffix: '-icon' },
+  'comic-book-strips': { templates: STRIP_TEMPLATES, suffix: '-strip' },
 });
 
 export const COPY_COLUMNS = Object.freeze({ description: 'Description', metaTitle: 'SEO title', metaDescription: 'SEO description' });
@@ -820,11 +836,19 @@ export const KINDS = Object.freeze({
       'Artwork in folder', 'Quote box colour', 'Attribution box colour', 'Zoom', 'OffsetX', 'OffsetY', 'Slug', 'Product ID'],
     titleColumn: 'Subject',
   },
+  strips: {
+    label: 'strips',
+    csv: 'C:\\Users\\chris\\Documents\\Comic Strip Canvas\\Comic Strips\\strips-refresh.csv',
+    artRoot: 'C:\\Users\\chris\\Documents\\Comic Strip Canvas\\Comic Strips',
+    columns: ['Strip folder', 'Product title', 'Status', 'Approved', 'Usable stills', 'Panels (12, in order)',
+      'Background colour', 'Notes', 'Slug', 'Product ID'],
+    titleColumn: 'Product title',
+  },
 });
 
 export function kindOf(name) {
   const k = String(name || 'covers').trim().toLowerCase();
-  if (!KINDS[k]) throw new Error(`--kind takes ${Object.keys(KINDS).join(' or ')}, not "${name}"`);
+  if (!KINDS[k]) throw new Error(`--kind takes ${Object.keys(KINDS).join(', ')}, not "${name}"`);
   return k;
 }
 
