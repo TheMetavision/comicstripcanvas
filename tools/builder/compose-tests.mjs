@@ -28,10 +28,10 @@ import {
   renderMarks, waitForRender, reasonFrom, uploadKeys, dryRunReport,
   routeRow, idsFileFor, readIds, appendId, createdIds, duplicateCheck, copyPatch, COVER_TEMPLATES, studioSaveCreates,
   kindOf, readKindSheet, titleOf, iconTemplateFor, parseIconArtCell, iconText, parseBoxColour, iconColours, artworkColours, darkenForWhite, hueChroma,
-  ICON_TEMPLATE_BOXES, ICON_TEXT, planIconPlacement, faceSet, smallText, ICON_DEFAULTS, ICON_TEMPLATES,
+  ICON_TEMPLATE_BOXES, ICON_TEXT, sniffImage, dropName, resolveSceneImages, planIconPlacement, faceSet, smallText, ICON_DEFAULTS, ICON_TEMPLATES,
 } from './compose-lib.mjs';
 import {
-  REPO, DIST, startServer, launch, openStudio, main, checkBuild, detectFace,
+  REPO, DIST, startServer, launch, openStudio, main, checkBuild, detectFace, blankStripPanels,
 } from './compose.mjs';
 import {
   STRIP_PANELS, isStill, listStills, naturalCompare, pickStills, hungarian, hamming, picksFileFor, writePicks, readPicks,
@@ -522,6 +522,37 @@ say('\n5d. strips: stills, picking, styled copies, background, crops, slugs');
   const scopy = copyPatch({ row: {}, title: 'Taxi Driver', category: 'comic-book-strips', products: [{ category: 'comic-book-strips', sortOrder: 44 }] });
   ok(scopy.setIfMissing['seo.metaTitle'] === 'Taxi Driver | Comic Strip Art UK' && scopy.setIfMissing.accentColor === '#00AEEF' && scopy.setIfMissing.sortOrder === 45,
     'a new strip gets the strips\' templates and the next sortOrder');
+}
+
+/* ───────────────────────────────────────────── 5e. image resolution */
+say('\n5e. images: real type from the bytes, names from the source, every token resolved');
+{
+  const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  const WEBP = Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'latin1');
+  ok(sniffImage(PNG).ext === '.png' && sniffImage(JPG).ext === '.jpg' && sniffImage(WEBP).ext === '.webp' && sniffImage(Buffer.from('hello world!')) === null,
+    'the type is read from the bytes');
+  const st = dropName('C:/x/styled/12/styled-2k.png', JPG, 'taxi-driver-p05-12.png');
+  ok(st.name === 'taxi-driver-p05-12.jpg' && st.mime === 'image/jpeg' && st.renamed, 'style.mjs\'s JPEG-in-.png is dropped as .jpg, named after its source', st.name);
+  ok(dropName('C:/x/cutout-art (18).png', PNG).name === 'cutout-art (18).png' && !dropName('C:/x/a.jpeg', JPG).renamed, 'a file whose name is right is left exactly as it is');
+  ok(throws(() => dropName('C:/x/notes.png', Buffer.from('not an image')), /not a PNG, JPEG/), 'a file that is no image is refused');
+
+  const files = { 'C:/f/a.jpg': JPG, 'C:/f/b.jpg': JPG, 'C:/f/c.png': JPG };
+  const read = (p) => { const b = files[p.replace(/\\/g, '/')]; if (!b) throw new Error('missing'); return b; };
+  const svg2 = '<svg>{{IMAGE:panel-01}}{{IMAGE:panel-02}}</svg>';
+  const rec2 = (k1, k2) => ({ panels: [{ id: 'panel-01', rawKey: k1 }, { id: 'panel-02', rawKey: k2 }] });
+  const good = resolveSceneImages({ svg: svg2, recipe: rec2('studio/up-1/art.jpg', 'studio/up-2/art.jpg'),
+    keyPath: new Map([['studio/up-1/art.jpg', 'C:/f/a.jpg'], ['studio/up-2/art.jpg', 'C:/f/b.jpg']]), read });
+  ok(good.get('panel-02').path.replace(/\\/g, '/').endsWith('/f/b.jpg') && good.get('panel-01').mime === 'image/jpeg', 'each token resolves by its upload key to its own file');
+  const err = (o) => { try { resolveSceneImages({ svg: svg2, read, ...o }); return ''; } catch (e) { return e.message; } };
+  ok(/^refused/.test(err({ recipe: rec2('studio/up-1/art.jpg', null), keyPath: new Map([['studio/up-1/art.jpg', 'C:/f/a.jpg']]) })), 'a token with no upload key refuses the row');
+  ok(/panel-02.*resolves to no local file/.test(err({ recipe: rec2('studio/up-1/art.jpg', 'studio/up-9/art.jpg'), keyPath: new Map([['studio/up-1/art.jpg', 'C:/f/a.jpg']]) })),
+    'an unresolved token refuses the row');
+  ok(/says \.png but c\.png is \.jpg — it would render blank/.test(err({ recipe: rec2('studio/up-1/art.jpg', 'studio/up-2/art.png'),
+    keyPath: new Map([['studio/up-1/art.jpg', 'C:/f/a.jpg'], ['studio/up-2/art.png', 'C:/f/c.png']]) })), 'a key whose extension is not the file\'s real type refuses the row');
+  const same = { recipe: rec2('studio/up-1/art.jpg', 'studio/up-2/art.jpg'), keyPath: new Map([['studio/up-1/art.jpg', 'C:/f/a.jpg'], ['studio/up-2/art.jpg', 'C:/f/a.jpg']]) };
+  ok(/both resolve to/.test(err({ ...same, panelSource: new Map([['panel-01', '1.jpg'], ['panel-02', '2.jpg']]) })), 'two panels with different sources on one file refuse the row');
+  ok(err({ ...same, panelSource: new Map([['panel-01', '1.jpg'], ['panel-02', '1.jpg']]) }) === '', 'the same source used twice is allowed');
 }
 
 /* ───────────────────────────────────────────── 6. the render */
@@ -1344,6 +1375,51 @@ if (buildOk) {
         ok(d3.result === 'refused' && /sheet's Slug is not-what-it-makes but the product would be wrong-slug-strip/.test(d3.detail),
           'a create whose slug would not match the sheet\'s is refused (and -strip where the name is shared)', d3.detail);
         ok(spy.length === 0 && outside.length === 0, 'and nothing was sent');
+
+        /* style.mjs's own layout: styled\<slug>\styled-2k.png for every panel
+           -- twelve files of one name -- holding JPEG bytes, as the model
+           returns them. Every panel must render. */
+        say('\n13b. twelve panels all named styled-2k.png (JPEG inside), separate folders: every panel renders');
+        fs.rmSync(path.join(sdir, 'styled'), { recursive: true, force: true });
+        for (const f of readPicks(picksFile).get('Fixture Strip')) {
+          const dir = path.join(sdir, 'styled', path.basename(f, path.extname(f)).toLowerCase());
+          fs.mkdirSync(dir, { recursive: true });
+          await sharp(path.join(sdir, f)).modulate({ saturation: 1.3 }).jpeg({ quality: 90 }).toFile(path.join(dir, 'styled-2k.png'));
+        }
+        ok(sniffImage(fs.readFileSync(path.join(sdir, 'styled', '01', 'styled-2k.png'))).ext === '.jpg', 'fixture: JPEG bytes in styled-2k.png, as style.mjs writes');
+        const same12 = await main(['--kind', 'strips', '--csv', scsv, '--art-root', sroot, '--only', 'fixture-strip', '--out', sout('same12')], { log: quiet, fetchImpl, findFace });
+        const s12 = same12.rows[0];
+        ok(s12.result === 'ok' && s12.panels.every((p) => /styled-2k\.png$/.test(p.used)), 'laid out from the twelve styled-2k.png files', s12.detail.slice(0, 140));
+        const r12 = JSON.parse(fs.readFileSync(path.join(sout('same12'), 'fixture-strip.recipe.json'), 'utf8'));
+        const imgs = r12.panels.map((p) => p.image);
+        ok(new Set(imgs).size === 12 && imgs.every((n, i) => n === `fixture-strip-p${String(i + 1).padStart(2, '0')}-${path.basename(readPicks(picksFile).get('Fixture Strip')[i], path.extname(readPicks(picksFile).get('Fixture Strip')[i]))}.jpg`),
+          'recipe images are distinct, named after their sources, typed by their bytes', imgs.slice(0, 3).join(' '));
+        ok(r12.panels.every((p) => p.rawKey.endsWith('.jpg')), 'and so every upload key is .jpg');
+        const png12 = path.join(sout('same12'), 'fixture-strip.png');
+        ok((await blankStripPanels(fs.readFileSync(png12), fs.readFileSync(path.join(sout('same12'), 'fixture-strip.scene.svg'), 'utf8'))).length === 0, 'no panel blank at its centre');
+        const white = await sharp({ create: { width: 2400, height: 1600, channels: 3, background: '#ffffff' } }).png().toBuffer();
+        ok((await blankStripPanels(white, fs.readFileSync(path.join(sout('same12'), 'fixture-strip.scene.svg'), 'utf8'))).length === 12,
+          'negative control: a render with white panels is caught, all twelve');
+        /* And inside each panel's whole shape: a mask per panel, the share of
+           its pixels that are not the white page. */
+        const meta12 = await sharp(png12).metadata();
+        const vb12 = fs.readFileSync(path.join(sout('same12'), 'fixture-strip.scene.svg'), 'utf8').match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number);
+        const { data: px12 } = await sharp(png12).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+        const filled = [];
+        for (const p of STRIP_PANELS) {
+          const pts = p.poly.map((q) => `${((q.x - vb12[0]) / vb12[2]) * meta12.width},${((q.y - vb12[1]) / vb12[3]) * meta12.height}`).join(' ');
+          const mask = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${meta12.width}" height="${meta12.height}"><polygon points="${pts}" fill="#fff"/></svg>`))
+            .removeAlpha().greyscale().raw().toBuffer();
+          let inside = 0, painted = 0;
+          for (let i = 0; i < mask.length; i++) {
+            if (mask[i] < 250) continue;
+            inside++;
+            const r = px12[i * 3], g = px12[i * 3 + 1], b = px12[i * 3 + 2];
+            if (!(r > 245 && g > 245 && b > 245)) painted++;
+          }
+          filled.push(inside ? painted / inside : 0);
+        }
+        ok(filled.every((f) => f > 0.9), 'every panel is painted across its whole shape (per-panel mask)', filled.map((f) => f.toFixed(2)).join(' '));
       } finally {
         globalThis.fetch = realFetch;
       }

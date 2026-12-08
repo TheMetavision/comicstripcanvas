@@ -66,6 +66,7 @@ import {
   studioSaveCreates, CATEGORY_FOR_TEMPLATE,
   KINDS, kindOf, readKindSheet, titleOf, iconTemplateFor, resolveIconArt, iconText, iconColours,
   ICON_DEFAULTS, planIconPlacement, faceSet, smallText, parseBoxColour, artworkColours, strongestHue,
+  sniffImage, dropName, resolveSceneImages,
 } from './compose-lib.mjs';
 import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 import {
@@ -478,6 +479,32 @@ export async function pooledHue(files) {
   return strongestHue(bins);
 }
 
+/**
+ * Strip panels that came out blank in a rendered preview: a patch at each
+ * panel's centroid that is flat white -- the paper showing through where an
+ * image failed to decode.
+ */
+export async function blankStripPanels(png, svg, { half = 12, minSpread = 3 } = {}) {
+  const sharp = require('sharp');
+  const vb = (svg.match(/viewBox="([^"]+)"/) || [])[1].split(/\s+/).map(Number);
+  const { width: W, height: H } = await sharp(png).metadata();
+  const out = [];
+  for (const p of STRIP_PANELS) {
+    const cx = Math.round(((p.centroid.x - vb[0]) / vb[2]) * W), cy = Math.round(((p.centroid.y - vb[1]) / vb[3]) * H);
+    const left = Math.max(0, cx - half), top = Math.max(0, cy - half);
+    /* Extracted to a buffer first: sharp's stats() describes its INPUT, not
+       the pipeline, so stats() after extract() would measure the whole picture. */
+    const patch = await sharp(png).extract({ left, top, width: Math.min(2 * half, W - left), height: Math.min(2 * half, H - top) }).png().toBuffer();
+    const st = await sharp(patch).stats();
+    /* Blank is flat AND the white page: an image that does not decode leaves
+       the paper showing. A flat patch of colour is a picture (a wall, a sky). */
+    const spread = Math.max(...st.channels.slice(0, 3).map((c) => c.stdev));
+    const paper = st.channels.slice(0, 3).every((c) => c.mean >= 245);
+    if (spread < minSpread && paper) out.push(p.id);
+  }
+  return out;
+}
+
 /** "UNSTYLED" across a layout preview made from raw stills (--raw). */
 export async function watermark(png, text = 'UNSTYLED') {
   const sharp = require('sharp');
@@ -527,7 +554,16 @@ export async function pickSheet(folder, candidates, picks, dropped, outFile) {
  * zoom and offset from planPanelCrop, and the background. Only the crop and
  * colour decisions are made here, from what the page reports back.
  */
-export async function buildStrip(page, { files, offer, measured, background }) {
+export async function buildStrip(page, { files, offer, measured, background, slug = 'strip', sources = null }) {
+  /* Each File is named after its SOURCE still -- "<strip>-p05-12.jpg" -- with
+     the extension its bytes really have, never "styled-2k.png": twelve files
+     of that one name are indistinguishable in the recipe, and style.mjs's
+     styled-2k.png holds JPEG bytes that a .png key would render blank. */
+  const named = files.map((f, i) => {
+    const src = sources ? sources[i] : path.basename(f);
+    const stem = path.basename(src, path.extname(src)).replace(/[^\w.-]+/g, '-');
+    return dropName(f, fs.readFileSync(f), `${slug}-p${String(i + 1).padStart(2, '0')}-${stem}${path.extname(f)}`);
+  });
   const placed = await page.evaluate(async (a) => {
     const H = window.__cscStudio;
     H.template('strip');
@@ -537,7 +573,7 @@ export async function buildStrip(page, { files, offer, measured, background }) {
       out.push(await H.placeFile(p.panel, new File([blob], p.name, { type: p.type })));
     }
     return out;
-  }, { panels: files.map((f, i) => ({ panel: STRIP_PANELS[i].id, url: offer(f), name: path.basename(f), type: MIME_BY_EXT[path.extname(f).toLowerCase()] || 'image/jpeg' })) });
+  }, { panels: files.map((f, i) => ({ panel: STRIP_PANELS[i].id, url: offer(f), name: named[i].name, type: named[i].mime })) });
   const cut = placed.filter((p) => p.variant === 'cutout');
   if (cut.length) throw new Error(`${cut.map((p) => p.panelId).join(', ')} taken as a cut-out (transparency) — a strip panel takes the full picture`);
   const plans = placed.map((p, i) => {
@@ -904,7 +940,7 @@ export async function main(argv, {
           if (unreadable.length) throw new Error(`could not read ${unreadable.map((m) => path.basename(m.file)).join(', ')}`);
           const bg = bgWant.mode === 'hex' ? { mode: 'hex', hex: bgWant.value }
             : { mode: 'auto', ...stripBackground(await pooledHue(stripFiles), slug) };
-          built = await buildStrip(session.page, { files: stripFiles, offer: (f) => server.offer(f), measured, background: bg.hex });
+          built = await buildStrip(session.page, { files: stripFiles, offer: (f) => server.offer(f), measured, background: bg.hex, slug, sources: stripNames });
           timings.build = Date.now() - t1;
           dropPaths = Object.fromEntries(STRIP_PANELS.map((p, i) => [p.id, stripFiles[i]]));
           dropPath = stripFiles[0];
@@ -926,7 +962,7 @@ export async function main(argv, {
           dropPath = iconArt.path;
           const faces = detected ? faceSet(detected) : [];
           built = await buildIcon(session.page, {
-            fileUrl: server.offer(iconArt.path), name: path.basename(iconArt.path), template: iconTemplate,
+            fileUrl: server.offer(iconArt.path), name: dropName(iconArt.path, fs.readFileSync(iconArt.path)).name, template: iconTemplate,
             text: iconWords, colours: iconCols, overrides, faces,
           });
           timings.build = Date.now() - t1;
@@ -963,7 +999,7 @@ export async function main(argv, {
         session = await openStudio(browser, server.origin, { secret });
         dropPath = art.cutoutPath;
         built = await buildDesign(session.page, {
-          fileUrl: server.offer(art.cutoutPath), name: path.basename(art.cutoutPath), fields, burst, overrides,
+          fileUrl: server.offer(art.cutoutPath), name: dropName(art.cutoutPath, fs.readFileSync(art.cutoutPath)).name, fields, burst, overrides,
           title, ...(detected ? { face: detected.face } : {}),
         });
 
@@ -987,7 +1023,7 @@ export async function main(argv, {
             await session.context.close();
             session = await openStudio(browser, server.origin, { secret });
             const again = await buildDesign(session.page, {
-              fileUrl: server.offer(padded.file), name: path.basename(padded.file), fields, burst, overrides, title,
+              fileUrl: server.offer(padded.file), name: dropName(padded.file, fs.readFileSync(padded.file)).name, fields, burst, overrides, title,
               face: { ...detected.face, x: detected.face.x + plan.pad.left, y: detected.face.y + plan.pad.top },
             });
             const img = again.fit.image, kk = img.w / again.placed.natW;
@@ -1044,16 +1080,27 @@ export async function main(argv, {
         /* What would be (or was) uploaded, resolved to the local file. In
            preview the stub caught the bytes the page actually sent: if the
            page re-encoded them, those are the bytes that are rendered. */
+        /* Each panel's image, by its upload KEY, never by a file name: the key
+           -> the absolute path dropped for that panel. Checked here, before
+           the preview and before any --save POST (resolveSceneImages): an
+           unresolved token, a key whose extension is not what the file is, or
+           two panels with different sources landing on one file, refuses the
+           row rather than render a blank panel. */
+        const keyPath = new Map(), panelSource = new Map();
+        for (const p of built.recipe.panels || []) {
+          if (!p || !p.rawKey) continue;
+          keyPath.set(p.rawKey, (dropPaths && dropPaths[p.id]) || dropPath);
+          panelSource.set(p.id, STRIP ? stripNames[STRIP_PANELS.findIndex((x) => x.id === p.id)] : dropPath);
+        }
+        const resolved = resolveSceneImages({ svg: built.svg, recipe: built.recipe, keyPath, panelSource });
         const imageBytes = {}, uploads = {};
-        for (const [panel, key] of Object.entries(uploadKeys(built.recipe))) {
-          /* One file for a cover or an icon; one per panel on a strip. */
-          const from = (dropPaths && dropPaths[panel]) || dropPath;
-          const local = fs.readFileSync(from);
-          const sent = server.stored.get(key);
+        for (const [panel, r] of resolved) {
+          const local = fs.readFileSync(r.path);
+          const sent = server.stored.get(r.key);
           const buffer = sent && !sent.equals(local) ? sent : local;
-          const ext = path.extname(key).toLowerCase();
-          imageBytes[panel] = { buffer, mime: MIME[ext] || MIME_BY_EXT[path.extname(from).toLowerCase()] };
-          uploads[panel] = { name: path.basename(from), bytes: buffer.length, reencoded: buffer !== local };
+          const real = sniffImage(buffer);
+          imageBytes[panel] = { buffer, mime: real ? real.mime : r.mime };
+          uploads[panel] = { name: path.basename(r.path), key: r.key, bytes: buffer.length, reencoded: buffer !== local };
         }
         rec.uploads = uploads;
 
@@ -1063,6 +1110,10 @@ export async function main(argv, {
         fs.writeFileSync(path.join(outDir, `${slug}.scene.svg`), built.svg);
         const t2 = Date.now();
         let png = await renderPreview({ svg: built.svg, recipe: built.recipe, origin: server.origin, imageBytes });
+        if (STRIP) {
+          const blank = await blankStripPanels(png, built.svg);
+          if (blank.length) throw new Error(`refused — panel(s) ${blank.join(', ')} rendered blank in the preview`);
+        }
         if (STRIP && RAW) png = await watermark(png);
         timings.render = Date.now() - t2;
         fs.writeFileSync(path.join(outDir, `${slug}.png`), png);

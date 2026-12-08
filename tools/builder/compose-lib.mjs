@@ -1207,3 +1207,82 @@ export function smallText(texts, threshold = ICON_SMALL_TEXT) {
   return (texts || []).filter((t) => t.base && t.resolved / t.base < threshold)
     .map((t) => ({ id: t.id, resolved: t.resolved, base: Math.round(t.base * 10) / 10, share: Math.round((t.resolved / t.base) * 100) / 100, lines: t.lines }));
 }
+
+/* ============================================================ image files */
+
+/*
+ * What a file really is, read from its first bytes. style.mjs writes JPEG
+ * bytes into styled-2k.png -- the model answers in JPEG -- and everything
+ * downstream of a drop (the upload key studio-upload stores, the data: URI
+ * the preview and studio-render build from that key's extension) believes the
+ * name. A JPEG labelled image/png does not decode in resvg, and the panel
+ * renders blank, without an error. So the type comes from the bytes.
+ */
+export function sniffImage(buf) {
+  const b = Buffer.from(buf.subarray ? buf.subarray(0, 12) : buf.slice(0, 12));
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return { ext: '.png', mime: 'image/png' };
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { ext: '.jpg', mime: 'image/jpeg' };
+  if (b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return { ext: '.webp', mime: 'image/webp' };
+  if (b.length >= 6 && /^GIF8[79]a$/.test(b.toString('latin1', 0, 6))) return { ext: '.gif', mime: 'image/gif' };
+  return null;
+}
+
+const sameExt = (a, b) => String(a).toLowerCase().replace('.jpeg', '.jpg') === String(b).toLowerCase().replace('.jpeg', '.jpg');
+
+/**
+ * The name a dropped File is given: its source's own name (or `base`), with
+ * the extension its bytes really have. A file whose name is already right is
+ * left exactly as it is.
+ */
+export function dropName(file, buf, base = null) {
+  const real = sniffImage(buf);
+  if (!real) throw new Error(`${path.basename(file)} is not a PNG, JPEG, WebP or GIF image`);
+  const stemOf = (n) => path.basename(n, path.extname(n));
+  const name = base || path.basename(file);
+  return { name: sameExt(path.extname(name), real.ext) ? name : `${stemOf(name)}${real.ext}`, mime: real.mime, renamed: !sameExt(path.extname(name), real.ext) };
+}
+
+/**
+ * Every image the scene needs, resolved by upload key to a local file,
+ * checked before anything is rendered or sent:
+ *
+ *   - every {{IMAGE:panel}} token has a panel, an upload key, and a file
+ *     for that key (an unresolved token is a blank panel)
+ *   - the key's extension is what the file really is (studio-render and the
+ *     preview type the image by it; a mismatch renders blank)
+ *   - two panels whose SOURCES differ do not resolve to the same file
+ *
+ * @param keyPath     upload key -> absolute path of the bytes dropped for it
+ * @param panelSource panel id -> the source file the sheet named for it
+ * @param read        (path) -> Buffer
+ * @returns Map panel id -> {key, path, mime}
+ */
+export function resolveSceneImages({ svg, recipe, keyPath, panelSource = new Map(), read = (p) => fs.readFileSync(p) }) {
+  const problems = [];
+  const tokens = [...new Set([...String(svg).matchAll(/\{\{IMAGE:([^}]+)\}\}/g)].map((m) => m[1]))];
+  const out = new Map();
+  for (const panel of tokens) {
+    const rp = (recipe.panels || []).find((p) => p.id === panel);
+    const key = rp && rp.rawKey;
+    if (!key) { problems.push(`{{IMAGE:${panel}}} has no upload key in the recipe`); continue; }
+    const file = keyPath.get(key);
+    if (!file) { problems.push(`{{IMAGE:${panel}}} (${key}) resolves to no local file`); continue; }
+    let real;
+    try { real = sniffImage(read(file)); } catch (e) { problems.push(`${panel}: cannot read ${file} (${e.message})`); continue; }
+    if (!real) { problems.push(`${panel}: ${file} is not an image`); continue; }
+    if (!sameExt(path.extname(key), real.ext)) {
+      problems.push(`${panel}: key ${key} says ${path.extname(key)} but ${path.basename(file)} is ${real.ext} — it would render blank`);
+    }
+    out.set(panel, { key, path: path.resolve(file), mime: real.mime });
+  }
+  const byPath = new Map();
+  for (const [panel, r] of out) {
+    const other = byPath.get(r.path.toLowerCase());
+    if (other && panelSource.get(other) && panelSource.get(panel) && panelSource.get(other) !== panelSource.get(panel)) {
+      problems.push(`${other} and ${panel} both resolve to ${r.path}, though their sources differ (${panelSource.get(other)} / ${panelSource.get(panel)})`);
+    }
+    if (!other) byPath.set(r.path.toLowerCase(), panel);
+  }
+  if (problems.length) throw new Error(`refused — images do not resolve: ${problems.join('; ')}`);
+  return out;
+}
