@@ -254,6 +254,7 @@ export default async (req) => {
 const findProduct = (line, lineKey) => resolveLineProduct({
   line,
   lineKey,
+  byId: (id) => sanity.fetch(`*[_type == "product" && _id == $id][0]${PRODUCT_FIELDS}`, { id }),
   bySlug: (slug) => sanity.fetch(
     `*[_type == "product" && slug.current == $slug][0]${PRODUCT_FIELDS}`, { slug }),
   byTitle: (title) => sanity.fetch(

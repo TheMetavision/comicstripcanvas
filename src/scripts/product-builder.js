@@ -2841,7 +2841,8 @@ export function initProductBuilder() {
      it and only then saying no would spend a model call and a minute of the
      customer's time to reach the same answer. Customer mode only -- studio
      work is prepared artwork, not a phone snap, and is never styled. */
-  let rejected = null;   // { id, text } -- surfaced by syncPanel for that slot
+  let rejected = null;   // { id, text, overPhoto? } -- surfaced by syncPanel for that slot
+  const UNREADABLE_PHOTO = "We couldn't read that photo. Please use a JPEG or PNG.";
 
   function tooSmall(w, h) {
     return Math.min(w || 0, h || 0) < HARD_MIN_SOURCE_PX;
@@ -2917,6 +2918,18 @@ export function initProductBuilder() {
         return;
       }
       (MODE === 'studio' ? uploadStudio : upload)(id, file);
+    };
+    /* A file the browser cannot display -- a HEIC outside Safari, a damaged
+       download, a PDF renamed .jpg -- never fires onload, and used to leave the
+       panel exactly as it was with nothing said: the photo simply did not
+       appear. Say so, on that panel. A photo already in the slot stays there;
+       the message sits over it until a readable one replaces it. */
+    probe.onerror = () => {
+      try { URL.revokeObjectURL(url); } catch (e) { /* already gone */ }
+      const had = state.get(id);
+      rejected = { id, text: UNREADABLE_PHOTO, overPhoto: !!(had && !had.demo) };
+      console.warn(`[builder] ${id}: the browser could not read ${file.name || 'that file'} (${file.type || 'no type'})`);
+      select(id); syncPanel(); refresh();
     };
     probe.src = url;
   }
@@ -3451,6 +3464,7 @@ export function initProductBuilder() {
     const step = undoStack.pop();
     redoStack.push({ label: step.label, snap: snapshot() });
     restore(step.snap);
+    dropHeldBefore();
     syncUndoUI();
   }
   function redo() {
@@ -3459,7 +3473,21 @@ export function initProductBuilder() {
     const step = redoStack.pop();
     undoStack.push({ label: step.label, snap: snapshot() });
     restore(step.snap);
+    dropHeldBefore();
     syncUndoUI();
+  }
+  /* A "before" photographed ahead of an undo or redo describes a design that
+     no longer exists. Held, it was committed by the next ordinary click within
+     600 ms (see armStep/holdBefore below): an interaction that arms but changes
+     nothing -- a pan with the Hand tool, a tap on a panel -- leaves its before
+     waiting, Undo restores an older design, and the next click then booked
+     "before = the design you just undid" as a new step. That step re-applied
+     the undone change on the following Undo and emptied the redo stack. */
+  function dropHeldBefore() {
+    pendingBefore = null;
+    clearTimeout(pendingClear);
+    stepScheduled = null;
+    stepGeneration++;            // and a commit already queued with an old before is void
   }
 
   function syncUndoUI() {
@@ -3499,7 +3527,7 @@ export function initProductBuilder() {
     if (!pendingBefore) pendingBefore = snapshot();
     holdBefore();
   };
-  let stepScheduled = null;
+  let stepScheduled = null, stepGeneration = 0;
   const fireStep = (label) => {
     if (restoring || !pendingBefore) return;
     /* A slider sends pointerup AND change for one gesture, and a button sends
@@ -3507,10 +3535,11 @@ export function initProductBuilder() {
        once each, identical, so an undo would appear to do nothing. One per
        photograph taken. */
     if (stepScheduled === pendingBefore) return;
-    const before = pendingBefore;
+    const before = pendingBefore, generation = stepGeneration;
     stepScheduled = before;
     /* Deferred, so the handler that is about to run has run. */
     setTimeout(() => {
+      if (generation !== stepGeneration) return;   // an undo or redo came in between
       stepScheduled = null;
       if (commit(label, before) && pendingBefore === before) pendingBefore = null;
     }, 0);
@@ -3812,7 +3841,17 @@ export function initProductBuilder() {
     drawHandles();
     syncPanel();
   }
+  /* syncPanel, then the one message that has to survive whatever it decided:
+     a file the browser could not read, dropped on a panel that already holds
+     a photo. The empty-panel case is the note at the top of syncPanelBody. */
   function syncPanel() {
+    syncPanelBody();
+    const r = rejected, s = state.get(selected), up = $('uploadHint');
+    if (r && r.overPhoto && r.id === selected && s && !s.demo && up) {
+      up.classList.add('b-hint-bad'); up.hidden = false; up.textContent = r.text;
+    }
+  }
+  function syncPanelBody() {
     const n = nodes[selected], s = state.get(selected), flag = $('dpiFlag');
     const up = $('uploadHint');
     $('panelTitle').textContent = T.panels.length > 1 ? `Panel ${String(n.index + 1).padStart(2, '0')}` : 'Image';

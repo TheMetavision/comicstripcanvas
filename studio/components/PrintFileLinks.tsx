@@ -46,6 +46,7 @@ type Line = {
   _key?: string;
   productTitle?: string;
   productSlug?: string;
+  productId?: string;
   size?: string;
   sizeKey?: string;
   format?: string;
@@ -105,6 +106,8 @@ export default function PrintFileLinks() {
         const found = await resolveLineProduct({
           line,
           lineKey: key,
+          byId: (pid: string) =>
+            client.fetch(`*[_type == "product" && _id == $pid][0]${PRODUCT}`, { pid }),
           bySlug: (slug: string) =>
             client.fetch(`*[_type == "product" && slug.current == $slug][0]${PRODUCT}`, { slug }),
           byTitle: (title: string) =>

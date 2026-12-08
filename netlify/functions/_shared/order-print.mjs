@@ -217,10 +217,20 @@ export function slugCandidates(line = {}, lineKey = '') {
  * would offer somebody a different picture from the one that was bought, and
  * look entirely reasonable doing it.
  *
+ * @param byId    async (id) => product | null -- optional; tried first when the
+ *                line carries productId
  * @param bySlug  async (slug) => product | null
  * @param byTitle async (title) => [{ slug }]
  */
-export async function resolveLineProduct({ line = {}, lineKey = '', bySlug, byTitle }) {
+export async function resolveLineProduct({ line = {}, lineKey = '', bySlug, byTitle, byId = null }) {
+  /* The product's own _id first, stamped on lines since December 2026: it
+     survives a rename of the title AND of the slug, which neither of the other
+     two does. A line from before has none, and a product deleted since is
+     simply not found here -- both fall through to the old rules, unchanged. */
+  if (line.productId && byId) {
+    const found = await byId(String(line.productId).replace(/^drafts\./, ''));
+    if (found) return { product: found, by: 'id' };
+  }
   const { candidates, named } = slugCandidates(line, lineKey);
   for (const slug of candidates) {
     const found = await bySlug(slug);

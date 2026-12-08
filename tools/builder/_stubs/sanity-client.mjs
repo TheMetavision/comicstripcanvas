@@ -141,6 +141,7 @@ export function createClient() {
           .filter((p) => want.has(p.slug?.current))
           .map((p) => {
             const row = { slug: p.slug.current };
+            if (/"id": _id/.test(q)) row.id = p._id;
             if (/defined\(fullBleed\.printFile\.asset\)/.test(q)) {
               row.fullBleed = !!p.fullBleed?.printFile?.asset;
             }
@@ -189,8 +190,12 @@ export function createClient() {
         const doc = docs.get(params.id);
         return doc && doc._type === 'order' ? clone(doc) : null;
       }
-      if (/_type == "product" && slug\.current == \$slug/.test(q)) {
-        const p = products().find((d) => d.slug?.current === params.slug);
+      /* The renderer's lookup by the product's own _id (a line stamped since
+         December 2026), answered like the slug lookup below. */
+      if (/_type == "product" && (slug\.current == \$slug|_id == \$id)/.test(q)) {
+        const p = /_id == \$id/.test(q)
+          ? products().find((d) => d._id === params.id)
+          : products().find((d) => d.slug?.current === params.slug);
         if (!p) return null;
         return {
           _id: p._id,

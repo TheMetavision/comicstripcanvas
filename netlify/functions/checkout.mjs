@@ -98,9 +98,10 @@ export default async (req, context) => {
     const styleSlugs = [...new Set(items.map((i) => i.slug).filter(Boolean))];
     let hasFullBleed = {};
     let aspectBySlug = {};
+    const idBySlug = {};
     if (styleSlugs.length) {
       const rows = await sanity.fetch(
-        '*[_type == "product" && slug.current in $slugs]{ "slug": slug.current, ' +
+        '*[_type == "product" && slug.current in $slugs]{ "slug": slug.current, "id": _id, ' +
         '"fullBleed": defined(fullBleed.printFile.asset), ' +
         /* So the size on the Stripe line reads the way the picture is shaped. */
         '"aspect": images[0].asset->metadata.dimensions.aspectRatio, ' +
@@ -109,6 +110,14 @@ export default async (req, context) => {
       );
       hasFullBleed = Object.fromEntries(rows.map((r) => [r.slug, !!r.fullBleed]));
       aspectBySlug = Object.fromEntries(rows.map((r) => [r.slug, r]));
+      /* The product's _id, from Sanity and never from the basket (whose
+         productId is whatever the browser sent). The published id: a draft's
+         differs only by its prefix. Stamped on the line so a print can find
+         the product after a rename -- see resolveLineProduct. */
+      for (const r of rows) {
+        const id = String(r.id || '').replace(/^drafts\./, '');
+        if (id && (!idBySlug[r.slug] || !String(r.id).startsWith('drafts.'))) idBySlug[r.slug] = id;
+      }
     }
 
     // A personalised line carries the id of the build it was made from. The
@@ -288,6 +297,7 @@ export default async (req, context) => {
           metadata: {
             productId: item.productId,
             slug: item.slug,
+            ...(idBySlug[item.slug] ? { productDocId: idBySlug[item.slug] } : {}),
             format: item.format,
             size: item.size,
             /* Read back by the webhook, which resolves it to the print file

@@ -373,6 +373,9 @@ async function fulfilOrder(session) {
           const meta = li.price?.product?.metadata || {};
           return {
             slug: meta.slug || '',
+            /* The product's _id as checkout read it from Sanity (productDocId),
+               not the basket's productId, which the browser supplied. */
+            productDocId: meta.productDocId || '',
             title: li.price?.product?.name || li.description || 'Item',
             format: meta.format || '',
             size: meta.size || '',
@@ -481,6 +484,9 @@ async function fulfilOrder(session) {
                a human reads and a reference; neither is a slug, and slugifying
                the title guesses. */
             ...(item.slug ? { productSlug: item.slug } : {}),
+            /* And the product itself, by _id: a title and a slug can both be
+               renamed, the id cannot, so a print file can still find it. */
+            ...(item.productDocId ? { productId: item.productDocId } : {}),
             quantity: item.quantity,
             unitPrice: item.unitPrice,
             artworkStyle: item.artworkStyle,

@@ -437,6 +437,18 @@ const postCheckout = async (items) => {
   return { status: res.status, body: await res.json().catch(() => ({})) };
 };
 
+/* ---- the product's own _id goes to Stripe, from Sanity, not the basket ---- */
+{
+  resetAll();
+  seed(product('gizmo'));
+  const { status } = await postCheckout([line({ productId: 'whatever-the-browser-said' })]);
+  const meta = stripeStub.linesOf(stripeStub.lastSession())[0]?.metadata || {};
+  ok(status === 200 && meta.productDocId === 'product-gizmo',
+    "checkout stamps the product's _id, read from Sanity by slug, as productDocId", JSON.stringify(meta));
+  ok(meta.productId === 'whatever-the-browser-said' && meta.productDocId !== meta.productId,
+    "and never takes it from the basket's productId");
+}
+
 /* ---- every product type, at its own price ---- */
 for (const [format, sizes] of Object.entries(PRICE)) {
   for (const [size, pounds] of Object.entries(sizes)) {
@@ -697,6 +709,29 @@ function seedPaidSessionWithBuild(buildId, id = 'cs_test_paid_1') {
     }],
   });
   return session;
+}
+
+/* ---- the order line carries the product's _id beside its title and slug ---- */
+{
+  resetAll();
+  seed(product('gizmo', { title: 'Gizmo' }));
+  const withId = paidSession({ id: 'cs_test_with_id' });
+  stripeStub.sessions.push({ ...withId, line_items: [{ price_data: { currency: 'gbp', unit_amount: 1999, product_data: {
+    name: 'Gizmo', metadata: { productId: 'from-the-basket', productDocId: 'product-gizmo', slug: 'gizmo', format: 'poster', size: 'small', artworkStyle: 'classic' },
+  } }, quantity: 1 }] });
+  await postWebhook(stripeEvent('checkout.session.completed', withId));
+  const l1 = (sanityStub.docs.get(`order.${withId.id}`)?.lineItems || []).find((l) => l.productTitle === 'Gizmo');
+  ok(l1?.productId === 'product-gizmo' && l1?.productSlug === 'gizmo' && l1?.productTitle === 'Gizmo',
+    "a catalogue line stores the product's _id (from productDocId) with its slug and title", JSON.stringify(l1 && { id: l1.productId, slug: l1.productSlug }));
+  resetAll();
+  seed(product('gizmo', { title: 'Gizmo' }));
+  const noId = paidSession({ id: 'cs_test_no_id' });
+  stripeStub.sessions.push({ ...noId, line_items: [{ price_data: { currency: 'gbp', unit_amount: 1999, product_data: {
+    name: 'Gizmo', metadata: { productId: 'from-the-basket', slug: 'gizmo', format: 'poster', size: 'small', artworkStyle: 'classic' },
+  } }, quantity: 1 }] });
+  await postWebhook(stripeEvent('checkout.session.completed', noId));
+  const l2 = (sanityStub.docs.get(`order.${noId.id}`)?.lineItems || [])[0];
+  ok(l2 && !('productId' in l2), "a session from before (no productDocId) writes no productId, and never the basket's", JSON.stringify(l2 && Object.keys(l2)));
 }
 
 {
@@ -1160,6 +1195,41 @@ say('\n10c. THE PRINT FILE FOR AN ORDER LINE\n');
     'a changed design makes a different file rather than serving the old one',
     `${keyBefore} -> ${after.source}`);
   ok(after.state === 'ready' && after.width === 3900, 'and the new one is still right');
+
+  /* ---- a product renamed since the order: found by its _id ----
+     The line was stamped with the product's _id, title "Gizmo" and slug
+     "gizmo"; since then both title and slug have changed. By id it still
+     prints; a line without the id (an older order) fails exactly as before. */
+  const seedRenamed = (withId) => {
+    resetAll();
+    blobStub.getStore('studio').set(`studio/${SCENE_ID}/classic/scene.json`, JSON.stringify(sceneDoc));
+    blobStub.getStore('studio').set(`studio/${SCENE_ID}/classic/art/art.png`, scenePng);
+    seed(product('gizmo-deluxe', {
+      _id: 'product-gizmo', title: 'Gizmo Deluxe', classicSceneId: SCENE_ID,
+      images: [{ asset: { _ref: 'image-x', metadata: { dimensions: { aspectRatio: 0.6667 } } } }],
+    }));
+    sanityStub.docs.set('order-print-1', {
+      _id: 'order-print-1', _type: 'order', orderNumber: 'CSC-2001', status: 'received',
+      lineItems: [{
+        _key: 'line-a', productTitle: 'Gizmo', productSlug: 'gizmo', ...(withId ? { productId: 'product-gizmo' } : {}),
+        size: 'Small (8×12")', sizeKey: 'small', format: 'Canvas (Gallery Frame)', formatKey: 'canvas-gallery',
+        artworkStyle: 'classic', quantity: 1, unitPrice: 28.99,
+      }],
+    });
+  };
+  seedRenamed(true);
+  await orderPrintFile(api('start'));
+  const renamed = await (await orderPrintFile(api('status'))).json();
+  ok(renamed.state === 'ready' && renamed.route === 'scene' && renamed.width === 3900,
+    "a renamed product (new title AND slug) still prints, found by the line's productId", JSON.stringify(renamed).slice(0, 140));
+  seedRenamed(false);
+  await orderPrintFile(api('start'));
+  const legacy = await (await orderPrintFile(api('status'))).json();
+  /* The renderer answers 409 ("no product with slug ...") and the trigger
+     records its own summary of that refusal; either way nothing is made. */
+  ok(legacy.state === 'error' && /refused the job \(409\)|no product with slug "gizmo"/.test(legacy.error || '')
+    && !(await blobStub.getStore('order-prints').list({ prefix: 'print/' })).blobs.length,
+    'an older line without productId resolves exactly as before (and cannot follow the rename)', legacy.error);
 
   /* ---- a cover bought in both styles: two designs, two files ----
      The failure this guards is the one the order line's style exists for: two

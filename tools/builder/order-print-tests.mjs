@@ -248,5 +248,33 @@ say('\nTHE STUDIO CAN STILL BUILD\n');
   ok(offenders.length === 0, 'no Node built-in in anything the Studio bundles', offenders.join('; '));
 }
 
+/* ───────────────────────────────── the product's own _id first */
+
+say('\nBY ID FIRST: A LINE STAMPED WITH THE PRODUCT\'S _id\n');
+{
+  const BY_ID = { 'prod-bm-icon': CATALOGUE['bob-marley-icon'], 'prod-tw': { ...CATALOGUE['the-warriors'], slug: 'the-warriors-strip', title: 'Warriors (1979)' } };
+  const idReads = [];
+  const byId = async (id) => { idReads.push(id); return BY_ID[id] || null; };
+  const withId = (line, key = '') => resolveLineProduct({ line, lineKey: key, bySlug, byTitle, byId });
+
+  reads = [];
+  const renamed = await withId({ productId: 'prod-tw', productTitle: 'The Warriors', productSlug: 'the-warriors-old' });
+  ok(renamed.by === 'id' && renamed.product.title === 'Warriors (1979)' && reads.length === 0,
+    'a product renamed (title and slug) is found by its _id, without trying the old slug', `${renamed.by} ${JSON.stringify(reads)}`);
+  const amb = await withId({ productId: 'prod-bm-icon', productTitle: 'Bob Marley' });
+  ok(amb.by === 'id' && amb.product.slug === 'bob-marley-icon', 'an id settles a title three products share');
+  const draftId = await withId({ productId: 'drafts.prod-bm-icon', productTitle: 'Bob Marley' });
+  ok(draftId.by === 'id' && idReads.includes('prod-bm-icon'), 'a drafts. prefix is looked up as the published id');
+  const gone = await withId({ productId: 'prod-deleted', productTitle: 'The Warriors', productSlug: 'the-warriors' });
+  ok(gone.by === 'slug' && gone.product.slug === 'the-warriors', 'an id that finds nothing falls back to the slug');
+  const byTitleOnly = await withId({ productId: 'prod-deleted', productTitle: 'Billie Eilish' }, 'x');
+  ok(byTitleOnly.by === 'title' && byTitleOnly.product.slug === 'billie-eilish-strip', 'and then to the title');
+  idReads.length = 0;
+  const old = await withId({ productTitle: 'Billie Eilish' }, 'x');
+  ok(old.by === 'title' && idReads.length === 0, 'a line with no productId (every order before this) never asks by id');
+  const noByIdGiven = await resolveLineProduct({ line: { productId: 'prod-tw', productTitle: 'The Warriors', productSlug: 'the-warriors' }, bySlug, byTitle });
+  ok(noByIdGiven.by === 'slug', 'a caller that passes no byId gets the old behaviour exactly');
+}
+
 say(`\n${pass} passed, ${fail} failed.`);
 process.exit(fail ? 1 : 0);

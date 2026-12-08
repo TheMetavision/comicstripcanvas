@@ -150,6 +150,9 @@ export default defineType({
                have changed once already; anything that has to MAKE something
                from this line -- the print-file renderer -- reads these. */
             { name: 'productSlug', type: 'string', title: 'Product Slug', readOnly: true },
+            /* The product's _id, stamped since December 2026, so a print file
+               finds the product after a rename. Older lines have none. */
+            { name: 'productId', type: 'string', title: 'Product ID', readOnly: true },
             { name: 'sizeKey', type: 'string', title: 'Size Key', readOnly: true },
             { name: 'formatKey', type: 'string', title: 'Format Key', readOnly: true },
             { name: 'orientation', type: 'string', title: 'Orientation', readOnly: true },

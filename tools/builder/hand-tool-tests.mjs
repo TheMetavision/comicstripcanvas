@@ -424,6 +424,13 @@ say('\n9. NOT UNDOABLE, NOT SAVED\n');
   const b = await open('personalised-book-covers', 'hand-undo');
   try {
     await b.addPhoto();
+    /* Whether dropping the photograph was itself a step. Over the seeded
+       example it usually is not: the snapshot records each panel's crop and
+       variant, not which file is in it, so example -> photo at the same crop
+       is no change. In a real browser "take colours from the photo" can
+       change the border and make it one; this harness has no canvas. So the
+       count below is the photo step, if there was one, plus the drag. */
+    const photoSteps = b.$('undoBtn').disabled ? 0 : 1;
     /* A real edit first, so there IS something on the undo stack. */
     await b.setHand(false);
     await b.drag(b.svg.querySelector('.hit'), { x: 300, y: 320 }, 30, 20);
@@ -447,15 +454,22 @@ say('\n9. NOT UNDOABLE, NOT SAVED\n');
     ok(afterUndo !== depthBefore,
       'one undo steps past the edit, not past the panning');
 
-    /* How DEEP the history is, which is the assertion that matters: two real
-       edits were made -- the photograph and the drag -- and the zooming, the
-       panning and three Hand toggles must have added nothing to that. Counting
-       is honest where "is it empty after one undo" was simply wrong: adding a
-       photograph is itself an edit. */
+    /* How DEEP the history is, which is the assertion that matters: the
+       real edits -- the drag, and the photograph if dropping it changed the
+       design -- and the zooming, the panning and three Hand toggles must have
+       added nothing to that.
+
+       This used to expect exactly two and failed about one run in three. The
+       second step it counted was never the photograph: it was a bogus "press"
+       booked by recipeOf()'s click on Copy, made within 600 ms of the Hand
+       pan, committing the before that pan had armed AFTER the undo above had
+       restored an older design. Whether the click landed inside the window was
+       a matter of machine speed. Fixed in the builder (dropHeldBefore on undo
+       and redo); section 10 pins it. */
     let depth = 1;                                  // the one just used
     for (let i = 0; i < 12 && canUndo(); i++) { b.click(b.$('undoBtn')); await tick(60); depth++; }
-    ok(depth === 2, 'the whole session is exactly two undo steps — the two real edits',
-      `${depth} steps`);
+    ok(depth === photoSteps + 1, 'the whole session is exactly its real edits — the drag (and the photo, if that was a step)',
+      `${depth} steps, photo ${photoSteps ? 'was' : 'was not'} a step`);
     ok(!canUndo(), 'and the history is empty at the start of the design');
 
     /* And none of it is in the export. */
@@ -463,6 +477,44 @@ say('\n9. NOT UNDOABLE, NOT SAVED\n');
     ok(!/hand/i.test(rec), 'the word "hand" appears nowhere in the recipe');
     ok(!/panX|panY|"zoom":\s*[2-4]\b/.test(rec.replace(/"zoom":1\.?\d*/g, '')),
       'and neither does the view pan or its magnification');
+  } finally { b.close(); }
+}
+
+/* ═════════════ 10. undo, then a stray click: nothing booked */
+
+say('\n10. AN UNDO IS NOT UNDONE BY THE NEXT CLICK\n');
+{
+  const b = await open('personalised-book-covers', 'hand-undo-race');
+  try {
+    await b.addPhoto();
+    const photoSteps = b.$('undoBtn').disabled ? 0 : 1;
+    await b.setHand(false);
+    await b.drag(b.svg.querySelector('.hit'), { x: 300, y: 320 }, 30, 20);
+    await tick(60);
+    const edited = await b.recipeOf();
+    /* An interaction that arms a "before" but changes nothing: a pan with the
+       Hand tool on the photograph. */
+    await b.zoomTo(2);
+    await b.setHand(true);
+    await b.drag(b.svg.querySelector('.hit'), { x: 300, y: 320 }, 40, 30);
+    /* Undo, and at once an ordinary click -- well inside the 600 ms the armed
+       before used to be held for. recipeOf() clicks Copy. */
+    b.click(b.$('undoBtn'));
+    await tick(0);
+    const undone = await b.recipeOf();
+    ok(undone !== edited, 'the undo took the drag back');
+    ok(!b.$('redoBtn').disabled, 'the redo is still there after the stray click');
+    ok(b.$('undoBtn').disabled === (photoSteps === 0), 'and the click booked no step of its own',
+      `undo ${b.$('undoBtn').disabled ? 'empty' : 'not empty'}, photo step ${photoSteps}`);
+    b.click(b.$('redoBtn'));
+    await tick(60);
+    ok((await b.recipeOf()) === edited, 'redo brings the drag back exactly');
+    /* Again with the click a little later, in case only the first few
+       milliseconds were covered. */
+    b.click(b.$('undoBtn'));
+    await tick(250);
+    await b.recipeOf();
+    ok(!b.$('redoBtn').disabled, 'a click 250 ms after an undo does not book a step either');
   } finally { b.close(); }
 }
 
