@@ -707,7 +707,7 @@ export async function main(argv, {
           rec.artworkColours = iconArtColours;
           rec.boxColours = Object.fromEntries(['quote', 'attribution'].map((id) => [id, {
             mode: iconCols[id].mode, fill: iconCols[id].fill, name: iconCols[id].name,
-            text: iconCols[id].text.hex, keyLine: iconCols[id].text.keyLine, note: iconCols[id].note,
+            text: iconCols[id].text.hex, keyLine: iconCols[id].text.keyLine, note: iconCols[id].note, darkened: iconCols[id].darkened,
           }]));
           rec.text = built.layout.text;
           rec.warnings = [];
@@ -716,6 +716,8 @@ export async function main(argv, {
           }
           for (const id of ['quote', 'attribution']) {
             if (iconCols[id].note) rec.warnings.push(`${id} box: ${iconCols[id].note}`);
+            const dk = iconCols[id].darkened;
+            if (dk) rec.notes = [...(rec.notes || []), `${id} box darkened ${dk.from} → ${dk.to} (white ${dk.before}:1 → ${dk.after}:1)`];
           }
           needsPlacement = p.status === 'needs-placement';
           rec.review = p.status === 'no-face';
@@ -943,6 +945,7 @@ export async function main(argv, {
               + (rec.review ? ' — REVIEW' : '')
               + `, zoom ${rec.fit.zoom}, faces ${rec.facesPlanned ?? '-'}`
               + `, boxes ${c.quote.fill}/${c.attribution.fill} (${c.quote.mode === c.attribution.mode ? c.quote.mode : `${c.quote.mode}/${c.attribution.mode}`})`
+              + (rec.notes && rec.notes.length ? `, ${rec.notes.join('; ')}` : '')
               + (rec.warnings.length ? `, WARN ${rec.warnings.join('; ')}` : '')
               + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`,
           });

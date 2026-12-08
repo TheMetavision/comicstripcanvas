@@ -27,7 +27,7 @@ import {
   parseOverrides, planRows, previouslyReplaced, readRunLogs, saveFields, postSave, renderLanded,
   renderMarks, waitForRender, reasonFrom, uploadKeys, dryRunReport,
   routeRow, idsFileFor, readIds, appendId, createdIds, duplicateCheck, copyPatch, COVER_TEMPLATES, studioSaveCreates,
-  kindOf, readKindSheet, titleOf, iconTemplateFor, parseIconArtCell, iconText, parseBoxColour, iconColours, artworkColours,
+  kindOf, readKindSheet, titleOf, iconTemplateFor, parseIconArtCell, iconText, parseBoxColour, iconColours, artworkColours, darkenForWhite, hueChroma,
   ICON_TEMPLATE_BOXES, ICON_TEXT, planIconPlacement, faceSet, smallText, ICON_DEFAULTS, ICON_TEMPLATES,
 } from './compose-lib.mjs';
 import {
@@ -371,6 +371,18 @@ say('\n5c. icons: kind routing, the sheet, words, colours, placement order');
   const slugsSeen = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((s) => iconColours({ 'Quote box colour': 'palette', 'Attribution box colour': 'palette' }, s).quote.fill));
   ok(slugsSeen.size > 1, 'and varies across slugs', [...slugsSeen].join(' '));
   ok(iconColours({ 'Quote box colour': '#112233', 'Attribution box colour': 'auto' }, 'x', ac).quote.fill === '#112233', 'a hex overrides');
+
+  /* White text under 3:1 on an auto fill: the fill darkens, hue kept. */
+  const gold = darkenForWhite('#f1c486');
+  ok(gold.changed && gold.after >= 3 && contrastRatio('#ffffff', gold.hex) >= 3, 'a light fill is darkened until white reaches 3:1', JSON.stringify(gold));
+  ok(Math.abs(hueChroma(...[1, 3, 5].map((i) => parseInt(gold.hex.slice(i, i + 2), 16))).h - hueChroma(241, 196, 134).h) < 2, 'its hue kept');
+  const oneLighter = [1, 3, 5].map((i) => Math.min(255, Math.round(parseInt('#f1c486'.slice(i, i + 2), 16) * (gold.factor + 0.01))));
+  ok(contrastRatio('#ffffff', '#' + oneLighter.map((v) => v.toString(16).padStart(2, '0')).join('')) < 3, 'and no darker than it needs to be (one step lighter fails)');
+  ok(!darkenForWhite('#3a6ea5').changed && darkenForWhite('#3a6ea5').hex === '#3a6ea5', 'a fill that already passes is untouched');
+  const lightArt = iconColours({ 'Quote box colour': 'auto', 'Attribution box colour': 'auto' }, 'x', { first: '#e29863', second: '#3a6ea5' });
+  ok(lightArt.quote.darkened && lightArt.quote.fill !== '#e29863' && !lightArt.attribution.darkened, 'auto applies it per box, and records the change');
+  ok(!iconColours({ 'Quote box colour': '#fff200', 'Attribution box colour': 'template' }, 'x', ac).quote.darkened
+    && iconColours({ 'Quote box colour': '#fff200', 'Attribution box colour': 'template' }, 'x', ac).quote.fill === '#fff200', 'a hex (or template, palette) is never changed');
   ok([fromArt, tpl, pal1].every((c) => ['quote', 'attribution'].every((id) => c[id].text.hex === '#ffffff' && c[id].text.keyLine === '#000000')),
     'text is white on a black key line in both boxes, whatever the fill (as all 244 live icons)');
 
@@ -1130,7 +1142,7 @@ if (buildOk) {
         ok(ru.panels[0].transform.zoom === 1 && ru.panels[0].transform.offsetX === 0 && ru.panels[0].transform.offsetY === 0, 'the art was not zoomed or panned');
         /* The fixture is a blue field (#3a6ea5) with a skin-tone ellipse (#e8b48a). */
         const near = (h, want) => [1, 3, 5].every((i) => Math.abs(parseInt(h.slice(i, i + 2), 16) - parseInt(want.slice(i, i + 2), 16)) <= 6);
-        ok(near(ru.boxes.find((x) => x.id === 'quote').fillColour, '#3a6ea5') && near(ru.boxes.find((x) => x.id === 'attribution').fillColour, '#e8b48a'),
+        ok(near(ru.boxes.find((x) => x.id === 'quote').fillColour, '#3a6ea5') && contrastRatio('#ffffff', ru.boxes.find((x) => x.id === 'attribution').fillColour) >= 3,
           'auto: the artwork\'s own two colours, the stronger (the blue field) on the quote', ru.boxes.map((x) => x.fillColour).join(' '));
         const ta = (r) => r.text.find((t) => t.id === 'attribution');
         ok([tq(ru), ta(ru)].every((t) => t.colours[0] === '#ffffff' && t.keyLine === '#000000'), 'white text, black key line, in both boxes');

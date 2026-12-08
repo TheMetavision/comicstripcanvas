@@ -968,9 +968,32 @@ export function artworkColours(rgba, w, h, { alphaMin = 128 } = {}) {
   };
 }
 
+/* White text on an artwork fill must reach at least this contrast. */
+export const ICON_WHITE_MIN = 3;
+
+/**
+ * The fill darkened, hue kept, until white text on it reaches `min`:1.
+ * All three channels are scaled by the same factor, which leaves the hue
+ * exactly where it was (and the HSV saturation too); a 1% step at a time, so
+ * it stops at the lightest fill that passes. A fill that already passes is
+ * returned unchanged.
+ */
+export function darkenForWhite(hex, min = ICON_WHITE_MIN) {
+  const before = contrastRatio('#ffffff', hex);
+  if (before >= min) return { hex, changed: false, before: Math.round(before * 100) / 100, after: Math.round(before * 100) / 100 };
+  const [r, g, b] = rgbOf(hex);
+  let k = 1, out = hex;
+  while (k > 0 && contrastRatio('#ffffff', out) < min) {
+    k = Math.round((k - 0.01) * 100) / 100;
+    out = hexOf(r * k, g * k, b * k);
+  }
+  return { hex: out, changed: true, factor: k, before: Math.round(before * 100) / 100, after: Math.round(contrastRatio('#ffffff', out) * 100) / 100 };
+}
+
 /**
  * Both boxes' fills for a row, and white text on a black key line in each.
- *   auto      the artwork's two colours (quote: the stronger), or the
+ *   auto      the artwork's two colours (quote: the stronger), each darkened
+ *             (hue kept) until white text reaches 3:1; or the
  *             template pair, flagged, when the artwork has only one hue family
  *   template  #3941A4 / #71BCDB
  *   palette   the cover palette by slug hash, never the same in both boxes
@@ -983,19 +1006,23 @@ export function iconColours(row, slug, art = null) {
   const out = {};
   for (const id of ['quote', 'attribution']) {
     const w = want[id];
-    let fill, name = null, note = null;
+    let fill, name = null, note = null, darkened = null;
     if (w.mode === 'hex') fill = w.value;
     else if (w.mode === 'template') fill = ICON_TEMPLATE_BOXES[id];
     else if (w.mode === 'auto') {
-      if (art) fill = id === 'quote' ? art.first : art.second;
-      else { fill = ICON_TEMPLATE_BOXES[id]; note = 'the artwork has fewer than two vivid colours 40° apart: template colour used'; }
+      if (art) {
+        const picked = id === 'quote' ? art.first : art.second;
+        const d = darkenForWhite(picked);
+        fill = d.hex;
+        if (d.changed) { darkened = { from: picked, to: d.hex, factor: d.factor, before: d.before, after: d.after }; }
+      } else { fill = ICON_TEMPLATE_BOXES[id]; note = 'the artwork has fewer than two vivid colours 40° apart: template colour used'; }
     } else {
       /* Stable by slug; the attribution never repeats the quote's colour. */
       let i = slugHash(`${slug}:${id}`) % n;
       if (id === 'attribution' && out.quote && out.quote.mode === 'palette' && COMIC_PALETTE[i].hex === out.quote.fill) i = (i + 1) % n;
       ({ hex: fill, name } = COMIC_PALETTE[i]);
     }
-    out[id] = { mode: w.mode, fill, name, note, text: { ...ICON_TEXT } };
+    out[id] = { mode: w.mode, fill, name, note, darkened, text: { ...ICON_TEXT } };
   }
   return out;
 }
