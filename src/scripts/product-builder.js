@@ -86,7 +86,7 @@ import {
 import {
   nameLine, dateParts, todayIssueDate, fitCaption, fitDate, fitLineToSpan, lineInk, anchorForInk, parsePoly, DATE_SIZE,
 } from './cover-text.js';
-import { chooseTitle } from './cover-colours.js';
+import { chooseTitle, pictureCaptionColours } from './cover-colours.js';
 import { barcodeMarkup, barcodeText, cleanB } from './barcode128.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg', SR = 0.065;
@@ -1628,10 +1628,13 @@ export function initProductBuilder() {
   /** Move the badge, the barcode and the caption box to where the placement put them. */
   function applyFurniture(F, overrides) {
     const capBox = T.boxes[0];
-    if (F.badge && !F.badge.kept) Object.assign(T.movables.badge, { x: F.badge.x, y: F.badge.y, scale: F.badge.scale || 1 }, overrides.badge ? { auto: false } : {});
-    if (F.barcode && !F.barcode.kept) Object.assign(T.movables.barcode, { x: F.barcode.x, y: F.barcode.y }, overrides.barcode ? { auto: false } : {});
+    /* Whole units, as the recipe records them: what is saved is what is shown,
+       and a design reopened comes back exactly. */
+    const R = Math.round, sc = (v) => +(v || 1).toFixed(3);
+    if (F.badge && !F.badge.kept) Object.assign(T.movables.badge, { x: R(F.badge.x), y: R(F.badge.y), scale: sc(F.badge.scale) }, overrides.badge ? { auto: false } : {});
+    if (F.barcode && !F.barcode.kept) Object.assign(T.movables.barcode, { x: R(F.barcode.x), y: R(F.barcode.y) }, overrides.barcode ? { auto: false } : {});
     if (capBox && F.caption && !F.caption.kept) {
-      capBox.dx = F.caption.x - capBox.x; capBox.dy = F.caption.y - capBox.y;
+      capBox.dx = R(F.caption.x) - capBox.x; capBox.dy = R(F.caption.y) - capBox.y;
       if (overrides.caption) capBox.auto = false;
       redrawBoxes([capBox]);
     }
@@ -1653,7 +1656,7 @@ export function initProductBuilder() {
    */
   function autoPlacePicture(opts = {}) {
     const id = T.panels[0].id, s = state.get(id), n = nodes[id];
-    if (opts.faces || opts.overrides) coverHints = { faces: opts.faces || null, overrides: opts.overrides || null };
+    if (opts.faces || opts.overrides) coverHints = { faces: opts.faces || null, overrides: opts.overrides || null, slug: opts.slug || null };
     const overrides = opts.overrides || (coverHints && coverHints.overrides) || {};
     const keep = keptFurniture(overrides);
     const titlePoly = titleOutline();
@@ -1676,16 +1679,29 @@ export function initProductBuilder() {
     return decided;
   }
   /**
-   * The two colours that predominate in the full-bleed picture: the caption
+   * The full-bleed picture's two vivid colours, as the icons pick theirs
+   * (cover-colours.js pictureCaptionColours: the strongest vivid hue, then the
+   * strongest at least 40 degrees from it; greys, near-whites and near-blacks
+   * never vote), or a CSC palette pair by slug when it has no two. The caption
    * boxes follow them (regions A and B, as they follow the burst on the
    * Classic cover) and the title takes the palette colour that stands out
-   * most from both (cover-colours.js chooseTitle, as compose picks it against
-   * a burst). Returns the pair, or null for a picture with no colour to give.
+   * most from both (chooseTitle, as compose picks it against a burst).
+   * Returns the pair, or null when the picture cannot be read.
    */
+  let lastPictureColours = null;
   function pictureColours(s) {
-    const top = s && s.el ? sampleColours(s.el, 2) : null;
-    if (!top || !top.length) return null;
-    const pair = [top[0], top[1] || top[0]];
+    if (!s || !s.el) return null;
+    const k = Math.min(1, 256 / Math.max(s.natW || 1, s.natH || 1));
+    const w = Math.max(1, Math.round((s.natW || 256) * k)), h = Math.max(1, Math.round((s.natH || 256) * k));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    if (!g) return null;
+    g.drawImage(s.el, 0, 0, w, h);
+    let px; try { px = g.getImageData(0, 0, w, h).data; } catch (e) { return null; }
+    const slug = (coverHints && coverHints.slug) || (T.text.find((f) => f.id === 'title') || {}).value || '';
+    const got = pictureCaptionColours(px, w, h, slug);
+    lastPictureColours = got;
+    const pair = got.colours;
     artColours[1] = pair[0]; artColours[2] = pair[1];
     repaintArt();
     const t = T.text.find((f) => f.id === 'title');
@@ -1697,8 +1713,11 @@ export function initProductBuilder() {
     return pair;
   }
 
+  /* Set while a saved design is being opened: its furniture is where it was
+     saved, and the artwork arriving must not place it again. */
+  let holdPlacement = false;
   function autoPlaceCover(opts = {}) {
-    if (!T || !T.layout) return null;
+    if (!T || !T.layout || holdPlacement) return null;
     if (!T.classic) return autoPlacePicture(opts);
     const id = CUTOUT_PANEL_OF_COVER;
     const s = state.get(id);
@@ -4891,7 +4910,9 @@ export function initProductBuilder() {
       if (!sp || sp.demo) return;
       const pair = pictureColours(sp);
       const h = $('tintHint');
-      if (h) h.textContent = pair ? 'Colours taken from your photo.' : 'That picture has no colours to take.';
+      if (h) h.textContent = !pair ? 'That picture could not be read.'
+        : lastPictureColours && lastPictureColours.source === 'palette' ? 'Your photo has no strong colours, so the boxes take comic colours.'
+          : 'Colours taken from your photo.';
       if (!CUSTOMISE && !ADMIN) autoPlaceCover({ art: false, colours: false });
       return;
     }
@@ -6373,15 +6394,21 @@ export function initProductBuilder() {
       applyRecipe(data.recipe || {});
       const notes = restoreStudioExtras(data.recipe || {});
 
-      for (const [panelId, p] of Object.entries(data.panels || {})) {
-        openSay(`Fetching the artwork for ${panelId}…`);
-        const r = await fetch(p.url, { headers: { 'X-CSC-Internal-Secret': studioSecret(false) }, cache: 'no-store' });
-        if (!r.ok) throw new Error(`Could not fetch the artwork for ${panelId} (HTTP ${r.status})`);
-        const blob = await r.blob();
-        const file = new File([blob], p.name || `${panelId}.png`, { type: blob.type || 'image/png' });
-        const rp = (data.recipe.panels || []).find((x) => x && x.id === panelId);
-        await placeEditable(panelId, file, rp, p.reuseKey || null);
-      }
+      /* The artwork goes back where it was saved and the furniture stays
+         where applyRecipe put it: placing the art must not move it again. A
+         design from before the layout has no furniture to keep, so it is placed. */
+      holdPlacement = !!(T.layout && data.recipe && data.recipe.layout === T.layout && data.recipe.furniture);
+      try {
+        for (const [panelId, p] of Object.entries(data.panels || {})) {
+          openSay(`Fetching the artwork for ${panelId}…`);
+          const r = await fetch(p.url, { headers: { 'X-CSC-Internal-Secret': studioSecret(false) }, cache: 'no-store' });
+          if (!r.ok) throw new Error(`Could not fetch the artwork for ${panelId} (HTTP ${r.status})`);
+          const blob = await r.blob();
+          const file = new File([blob], p.name || `${panelId}.png`, { type: blob.type || 'image/png' });
+          const rp = (data.recipe.panels || []).find((x) => x && x.id === panelId);
+          await placeEditable(panelId, file, rp, p.reuseKey || null);
+        }
+      } finally { holdPlacement = false; }
       layoutAllText();
       await uploadsSettled();
 
@@ -7298,7 +7325,7 @@ export function initProductBuilder() {
             s.ox = oxIn ?? 0; s.oy = oyIn ?? 0;
             layout(panelId);
           }
-          const decided = autoPlaceCover({ faces, overrides: opts.furniture || {}, ...(overridden ? { art: false } : {}) });
+          const decided = autoPlaceCover({ faces, overrides: opts.furniture || {}, slug: opts.slug || null, ...(overridden ? { art: false } : {}) });
           const art = decided && decided.art;
           return {
             zoom: s.zoom, offsetX: s.ox, offsetY: s.oy,
@@ -7312,6 +7339,8 @@ export function initProductBuilder() {
             placementReasons: decided ? decided.furniture.reasons : {},
             warnings: decided ? decided.furniture.warnings : [],
             colours: artColours.slice(1, 3),
+            colourSource: lastPictureColours ? lastPictureColours.source : null,
+            colourNames: lastPictureColours ? lastPictureColours.names || null : null,
             panel: panelRectOf(panelId), image: imageRect(panelId),
           };
         }

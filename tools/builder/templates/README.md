@@ -27,7 +27,9 @@ box → live text.
 
 - The masthead block of the old overlay is scaled by 1.278 and moved to the
   top. Its blue bar is redrawn as vector from the overlay's measured edges and
-  runs past both trims into the widest wrap. The 92 panel and the stamp keep
+  runs past both trims into the widest wrap. Its two black key lines (top and
+  bottom) are an even 36 units thick the whole length, square to the blue's
+  edges (the old artwork's top line tapered to nothing). The 92 panel and the stamp keep
   the scale and height and sit 100 units inside the printed page (the trim is
   x 167..4033 at every portrait size; the mock-up treated the canvas edge as
   the trim).
@@ -63,7 +65,9 @@ The full-bleed cover takes the same furniture -- bar, panel extension, stamp
 with the CSC logo, KA-POW! in Bangers, date boxes, caption and barcode -- over
 a picture that covers the canvas and the wrap with the face below the title
 (`placePicture` / `planPicture` in `cover-furniture.js`). Its caption boxes take
-the picture's two predominant colours and the title the palette colour that
+the picture's two vivid colours (the icons' rule: the strongest vivid hue, then
+the strongest 40° or more away; greys, near-whites and near-blacks ignored), or
+a CSC palette pair by slug when it has none and the title the palette colour that
 stands out from both (`src/scripts/cover-colours.js`). Its recipe layout is
 `fullbleed-2`.
 

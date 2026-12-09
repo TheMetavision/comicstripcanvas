@@ -124,43 +124,51 @@ export function panelExtensionMarkup() {
 
 /**
  * The bar's edges in the old overlay's pixels, y = a + b * x, fitted to the
- * columns between the panel and the stamp. The thin top line is a wedge that
- * thins to nothing at TOP_LINE_END and is TOP_LINE_AT thick at x 1150.
+ * columns between the panel and the stamp. The blue is drawn from these.
+ * Its two black key lines are not: the old artwork's top line was a wedge
+ * that thinned to nothing two-thirds of the way across, and its bottom line
+ * thinned from left to right (the two fitted edges are not parallel). Both
+ * are now BAR_KEY_LINE thick, measured square to the blue's edge, the whole
+ * length of the bar and into the wrap: the top line sits on the blue's top
+ * edge, the bottom line hangs from its bottom edge.
  */
 export const BAR_RAW = Object.freeze({
   blueTop: [570.48, -0.03144],
   blueBottom: [889.90, -0.06475],
-  lineBottom: [930.66, -0.07157],
-  topLineEnd: 2200, topLineAt: [1150, 26], topLineMax: 44,
   blue: '#127BBF', line: '#040707',
 });
+/** Each black key line's thickness, canvas units (about the old bottom line's average). */
+export const BAR_KEY_LINE = 36;
 const lineAt = ([a, b], x) => a + b * x;
 
 /** How far the bar is drawn either side: past the widest gallery wrap any size can have. */
 export const BAR_SPAN = Object.freeze({ from: -1700, to: 5900 });
 
-/** The bar as three polygons in canvas units: the blue, its black lower edge, its thin top line. */
+/**
+ * The bar as three polygons in canvas units: the blue, its black lower edge,
+ * its black top line. Every edge is straight, so each is a quadrilateral.
+ */
 export function barPolygons(span = BAR_SPAN) {
   const at = (edge, x) => mastY(lineAt(BAR_RAW[edge], rawX(x)));
   const xs = [span.from, span.to];
   const pts = (top, bottom) => [
     ...xs.map((x) => [x, top(x)]), ...xs.slice().reverse().map((x) => [x, bottom(x)]),
   ];
-  const blueTop = (x) => at('blueTop', x), blueBottom = (x) => at('blueBottom', x), lineBottom = (x) => at('lineBottom', x);
-  const [x0, t0] = BAR_RAW.topLineAt;
-  const thick = (x) => Math.min(BAR_RAW.topLineMax,
-    Math.max(0, t0 * (BAR_RAW.topLineEnd - rawX(x)) / (BAR_RAW.topLineEnd - x0))) * MAST_K;
-  const endX = mastX(BAR_RAW.topLineEnd);
-  /* The wedge's thick end is capped, so it has a corner where the cap stops. */
-  const capX = mastX(BAR_RAW.topLineEnd - BAR_RAW.topLineMax * (BAR_RAW.topLineEnd - x0) / t0);
-  const top = [[span.from, blueTop(span.from) - thick(span.from)], [capX, blueTop(capX) - thick(capX)],
-    [endX, blueTop(endX)], [capX, blueTop(capX)], [span.from, blueTop(span.from)]];
+  /* A line of thickness T square to an edge of slope b is T * sqrt(1 + b^2)
+     tall (canvas and raw slopes agree: the masthead scales x and y alike). */
+  const tall = (edge) => BAR_KEY_LINE * Math.hypot(1, BAR_RAW[edge][1]);
+  const blueTop = (x) => at('blueTop', x), blueBottom = (x) => at('blueBottom', x);
+  const lineTop = (x) => blueTop(x) - tall('blueTop'), lineBottom = (x) => blueBottom(x) + tall('blueBottom');
   return {
     blue: pts(blueTop, blueBottom),
     bottom: pts(blueBottom, lineBottom),
-    top,
+    top: pts(lineTop, blueTop),
     /** The bar's lowest edge at x, for keeping things out from under it. */
     bottomAt: (x) => lineBottom(x),
+    /** The top line's upper edge at x. */
+    topAt: (x) => lineTop(x),
+    /** The blue's own edges at x. */
+    blueTopAt: blueTop, blueBottomAt: blueBottom,
   };
 }
 

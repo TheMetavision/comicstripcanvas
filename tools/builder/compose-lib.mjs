@@ -11,9 +11,11 @@
 import { barcodeText, cleanB } from '../../src/scripts/barcode128.js';
 import {
   COMIC_PALETTE, luminance, contrastRatio, TITLE_MIN_CONTRAST, TITLE_WHITE, TITLE_BLACK, keyLineFor, chooseTitle,
+  hueChroma, hueDistance, HUE_BINS, slugHash, ART_NEAR_BLACK, ART_NEAR_WHITE, ART_MIN_CHROMA, ART_MIN_GAP, artworkColours, hexOf,
 } from '../../src/scripts/cover-colours.js';
 export {
   COMIC_PALETTE, luminance, contrastRatio, TITLE_MIN_CONTRAST, TITLE_WHITE, TITLE_BLACK, keyLineFor, chooseTitle,
+  hueChroma, hueDistance, HUE_BINS, slugHash, ART_NEAR_BLACK, ART_NEAR_WHITE, ART_MIN_CHROMA, ART_MIN_GAP, artworkColours,
 };
 import fs from 'node:fs';
 import path from 'node:path';
@@ -195,20 +197,6 @@ export function parseTitleColour(cell) {
 
 const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
-/** Hue in degrees, and chroma 0..1 -- how coloured, as opposed to grey, black or white. */
-export function hueChroma(r, g, b) {
-  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), c = mx - mn;
-  if (!c) return { h: 0, c: 0 };
-  let h;
-  if (mx === r) h = ((g - b) / c) % 6;
-  else if (mx === g) h = (b - r) / c + 2;
-  else h = (r - g) / c + 4;
-  return { h: (h * 60 + 360) % 360, c: c / 255 };
-}
-
-export const hueDistance = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
-
-export const HUE_BINS = 36;
 
 /**
  * The subject's hues: a 36-bin histogram of its opaque pixels, each weighted
@@ -244,16 +232,6 @@ export function standOff(hue, bins) {
 
 /** The two burst halves must read as two colours. */
 export const PAIR_MIN_GAP = 40;
-
-/** FNV-1a, 32 bit: a stable number for a slug, the same on every machine and run. */
-export function slugHash(s) {
-  let h = 0x811c9dc5;
-  for (const ch of String(s)) {
-    h ^= ch.codePointAt(0);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h >>> 0;
-}
 
 /* A palette colour qualifies when it is QUALIFY_DEG or more from the
    subject's single strongest hue -- the centre of the 10-degree bin holding
@@ -1028,59 +1006,6 @@ export function parseBoxColour(cell) {
   if (/^palette$/i.test(v)) return { mode: 'palette' };
   if (/^#?[0-9a-f]{6}$/i.test(v)) return { mode: 'hex', value: `#${v.replace(/^#/, '').toLowerCase()}` };
   throw new Error(`box colour "${v}" is not auto, template, palette or a #rrggbb hex`);
-}
-
-/* What counts as a colour worth putting on a box. */
-export const ART_NEAR_BLACK = 40;     // brightest channel below this: near-black
-export const ART_NEAR_WHITE = 225;    // darkest channel above this: near-white
-export const ART_MIN_CHROMA = 0.2;    // chroma below this: grey
-export const ART_MIN_GAP = 40;        // degrees between the two colours
-
-const hexOf = (r, g, b) => '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
-
-/**
- * Two vivid colours that are in the artwork.
- *
- * Every pixel that is not near-black, near-white or grey votes for its hue
- * (36 bins of 10 degrees) with its chroma. The strongest hue -- a bin with its
- * two neighbours -- gives the first colour; the strongest whose colour is at
- * least 40 degrees from the first gives the second. Each colour is the
- * chroma-squared weighted mean of the pixels in its bin, which keeps it to
- * the vivid end of what is actually there rather than averaging it towards
- * grey. Same pixels, same answer.
- *
- * @returns {{first, second, hues, weights} | null}  null when the artwork has
- *          fewer than two hue families to give
- */
-export function artworkColours(rgba, w, h, { alphaMin = 128 } = {}) {
-  const wt = new Float64Array(HUE_BINS), acc = Array.from({ length: HUE_BINS }, () => [0, 0, 0, 0]);
-  for (let i = 0; i < w * h * 4; i += 4) {
-    if (rgba[i + 3] < alphaMin) continue;
-    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
-    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-    if (mx < ART_NEAR_BLACK || mn > ART_NEAR_WHITE) continue;
-    const { h: hue, c } = hueChroma(r, g, b);
-    if (c < ART_MIN_CHROMA) continue;
-    const k = Math.floor(hue / (360 / HUE_BINS)) % HUE_BINS, c2 = c * c;
-    wt[k] += c;
-    acc[k][0] += r * c2; acc[k][1] += g * c2; acc[k][2] += b * c2; acc[k][3] += c2;
-  }
-  const score = (k) => wt[(k + HUE_BINS - 1) % HUE_BINS] + wt[k] + wt[(k + 1) % HUE_BINS];
-  const colourOf = (k) => (acc[k][3] ? hexOf(acc[k][0] / acc[k][3], acc[k][1] / acc[k][3], acc[k][2] / acc[k][3]) : null);
-  const hueOfHex = (hex) => hueChroma(...rgbOf(hex)).h;
-  /* Ranked by neighbourhood strength; only bins that hold pixels themselves. */
-  const ranked = [...Array(HUE_BINS).keys()].filter((k) => wt[k] > 0)
-    .sort((a, b) => score(b) - score(a) || a - b);
-  if (!ranked.length) return null;
-  const first = colourOf(ranked[0]);
-  const h1 = hueOfHex(first);
-  const k2 = ranked.slice(1).find((k) => hueDistance(hueOfHex(colourOf(k)), h1) >= ART_MIN_GAP);
-  if (k2 === undefined) return null;
-  const second = colourOf(k2);
-  return {
-    first, second, hues: [Math.round(h1), Math.round(hueOfHex(second))],
-    weights: [Math.round(score(ranked[0]) * 10) / 10, Math.round(score(k2) * 10) / 10],
-  };
 }
 
 /* White text on an artwork fill must reach at least this contrast. */

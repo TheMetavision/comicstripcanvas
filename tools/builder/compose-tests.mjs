@@ -918,7 +918,10 @@ if (buildOk) {
       const t0 = Date.now();
       while (server.stored.size === before && Date.now() - t0 < 30000) await new Promise((r) => setTimeout(r, 100));
       await ui.page.waitForFunction(() => document.querySelector('image[data-panel="art"]')?.getAttribute('opacity') === '1');
-      for (const [id, v] of Object.entries(fields)) await ui.page.fill(`#tx-${id}`, v, { force: true });
+      /* The day box is not typed (it shows the issue date's day), so the
+         issue-number input is not on the page; the hook ignores it too. */
+      const shownInputs = await ui.page.$$eval('[id^="tx-"]', (els) => els.map((e) => e.id.slice(3)));
+      for (const [id, v] of Object.entries(fields)) if (shownInputs.includes(id)) await ui.page.fill(`#tx-${id}`, v, { force: true });
       await ui.page.$eval('#sampleArt', (el) => el.click());
       await ui.page.$eval('#copy', (el) => { el.hidden = false; el.click(); });
       await ui.page.waitForTimeout(300);
@@ -948,6 +951,13 @@ if (buildOk) {
       const a = strip(viaControls), b = strip(viaHook.recipe);
       ok(a === b, 'recipe via the hook === recipe via the controls (upload key aside)',
         a === b ? `${a.length} chars, svg included` : firstDiff(a, b));
+      ok(!shownInputs.includes('issue-number') && shownInputs.includes('issue-date'), 'the issue number has no input; the issue date does', shownInputs.join(','));
+      {
+        const svgH = viaHook.recipe.svg || '';
+        const tsp = (v) => new RegExp(`<tspan[^>]*>${v}</tspan>`).test(svgH);
+        ok(viaHook.recipe.text.find((t) => t.id === 'issue-date').value === '8 SEP 1981' && (!svgH || (tsp('8') && tsp('SEP') && tsp('1981'))),
+          'the date boxes show the issue date: 8, then SEP over 1981');
+      }
       ok(viaHook.recipe.text.find((t) => t.id === 'launch').value === '', 'an empty cell empties the field');
       ok(viaHook.recipe.text.find((t) => t.id === 'publisher').value === viaControls.text.find((t) => t.id === 'publisher').value,
         'publisher is left as the template has it');
@@ -1007,6 +1017,12 @@ if (buildOk) {
       for (let i = 0; i <= 48; i++) { const t = Math.asin(Math.max(-1, Math.min(1, (eyes - ecy) / eb))); const a = t + (Math.PI - 2 * t) * i / 48; facePoly.push([ecx + ea * Math.cos(a), ecy + eb * Math.sin(a)]); }
       ok(rects.every((r) => rectPolyDistance(r, facePoly) >= m - 2), 'no piece within the margin of the face', rects.map((r) => `${r.id} ${r.x},${r.y} (${Math.round(rectPolyDistance(r, facePoly))})`).join('; '));
       ok(rects.every((r) => r.x >= SAFE.left - 1 && r.y >= SAFE.top - 1 && r.x + r.w <= SAFE.right + 1 && r.y + r.h <= SAFE.bottom + 1), 'all inside the safe margin');
+      {
+        const tag = (classic.autoScene.svg.match(/<g[^>]*data-role="badge"[^>]*>/) || [''])[0];
+        const tr = tag.match(/translate\(([-\d.]+)[ ,]+([-\d.]+)\)/) || [];
+        ok(tr.length && Number.isInteger(+tr[1]) && Number.isInteger(+tr[2]) && +tr[1] === fr.badge.x && +tr[2] === fr.badge.y,
+          'the badge is drawn in whole units, where the recipe says (a reopened design comes back exactly)', tr.length ? `${tr[1]}, ${tr[2]}` : 'badge transform not found');
+      }
       ok(!hit(rects[0], rects[1]) && !hit(rects[0], rects[2]) && !hit(rects[1], rects[2]), 'none overlapping');
       const o = classic.overLayout.furniture;
       ok(o.badge.x === 300 && o.badge.y === 4000 && o.badge.scale === 0.8 && o.caption.x === 400 && o.caption.y === 5150 && o.barcode.x === 3400 && o.barcode.y === 4700,
@@ -1051,6 +1067,8 @@ if (buildOk) {
       const ff = fb.layout.furniture, frs = ['badge', 'caption', 'barcode'].map((id) => ({ id, ...ff[id] }));
       ok(frs.every((r) => r.x >= SAFE.left - 1 && r.x + r.w <= SAFE.right + 1 && r.y + r.h <= SAFE.bottom + 1), 'its furniture inside the margins');
       ok(fb.scene.recipe.layout === 'fullbleed-2' && Array.isArray(fb.fit.colours) && fb.fit.colours.length === 2, 'the recipe records the layout; the caption boxes took two colours from the picture', JSON.stringify(fb.fit.colours));
+      ok(['picture', 'palette'].includes(fb.fit.colourSource) && fb.fit.colours.every((c) => /^#[0-9a-f]{6}$/i.test(c)),
+        'the full bleed says where its caption colours came from (the picture\'s vivid pair, or the palette)', fb.fit.colourSource);
       /* The scene as the press gets it, at the smallest poster (12 in tall at
          300 dpi), and the barcode scanned off the pixels. */
       const png = await renderPreview({ svg: classic.codedScene.svg, recipe: classic.codedScene.recipe, origin: server.origin,
@@ -1168,24 +1186,15 @@ if (buildOk) {
         const tallRun = await main(['--csv', tallCsv, '--art-root', artRoot, '--out', outT],
           { log: quiet, fetchImpl, findFace: () => ({ face: { x: 150, y: 0, w: 600, h: 1200, score: 0.9 }, faces: [{}] }) });
         const t1 = tallRun.rows.find((r) => r.slug === 'tall-one'), t2 = tallRun.rows.find((r) => r.slug === 'tall-two');
-        ok(t1.result === 'ok' && t1.placement === 'face' && t1.padding && t1.padding.used,
-          'main(): a too-tight face is padded and then fitted', `${t1.result} ${t1.placement} ${JSON.stringify(t1.padding && { top: t1.padding.top, left: t1.padding.left, right: t1.padding.right, bottom: t1.padding.bottom })}`);
-        const padFile = path.join(outT, 'padded', 'tall-one-padded.png');
-        ok(fs.existsSync(padFile) && t1.uploads.art.name === 'tall-one-padded.png', 'the padded copy is written to <out>\\padded and is what was dropped');
+        /* No padded copy any more (since the Classic layout, a3af5b1): the
+           layout sizes the cut-out against the title itself, so a face too
+           big at zoom 1 is fitted from the original file. */
+        ok(t1.result === 'ok' && t1.padding === null && !fs.existsSync(path.join(outT, 'padded')),
+          'main(): a tall cut-out is laid out from the original, with no padded copy', `${t1.result} ${t1.placement}`);
+        ok(t1.uploads.art.name === path.basename(tall) || /tall-cutout/.test(t1.uploads.art.name), 'and the original is what was dropped', t1.uploads.art.name);
         ok(sha(tall) === before, 'the original file is unchanged');
-        const [mo, mp] = [await sharp(tall).metadata(), await sharp(padFile).metadata()];
-        ok(mp.width === mo.width + t1.padding.left + t1.padding.right && mp.height === mo.height + t1.padding.top && t1.padding.bottom === 0,
-          'only the canvas grew: top and sides', `${mo.width}x${mo.height} → ${mp.width}x${mp.height}`);
-        ok(mp.channels === mo.channels && mp.depth === mo.depth && mp.hasAlpha && !!mp.icc === !!mo.icc, 'channels, bit depth, alpha and profile kept',
-          `${mp.channels} ch, ${mp.depth}`);
-        const rowOf = async (f, left, width) => (await sharp(f).extract({ left, top: (await sharp(f).metadata()).height - 1, width, height: 1 }).raw().toBuffer());
-        ok(Buffer.compare(await rowOf(tall, 0, 900), await rowOf(padFile, t1.padding.left, 900)) === 0, 'the bottom row is the original’s, pixel for pixel');
-        const tp = await sharp(padFile).extract({ left: 0, top: 0, width: mp.width, height: t1.padding.top }).raw().toBuffer();
-        ok(tp.every((v, i) => i % 4 !== 3 || v === 0), 'and every added pixel is fully transparent');
-        ok(t1.fit.achieved.bottom >= 5800 && t1.faceOnCover.top >= COVER_FACE_FIT.faceTopMin - 0.5,
-          'after padding the bottom bleeds and the face is no higher than 514', `bottom ${Math.round(t1.fit.achieved.bottom)}, face top ${Math.round(t1.faceOnCover.top)}`);
-        ok(t2.padding === null && t2.placement === 'override' && !fs.existsSync(path.join(outT, 'padded', 'tall-two-padded.png')),
-          'Zoom / OffsetX / OffsetY filled: no padding', `${t2.placement}`);
+        ok(t1.bleed && t1.bleed.ok, 'its cut bottom runs past the trim', JSON.stringify(t1.bleed && t1.bleed.short));
+        ok(t2.padding === null && t2.placement === 'override', 'Zoom / OffsetX / OffsetY filled: used as given', `${t2.placement}`);
         ok(t1.burst.mode === 'auto' && !t1.burst.pair.includes('#00b140'), 'auto burst never picks green', t1.burst.names.join('/'));
 
         /* ─────────────────────────────── 11. create mode, through main() */

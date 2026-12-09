@@ -21,7 +21,7 @@ import {
   barPolygons, barMarkup, BAR_SPAN, LOGO_RECT, LOGO_ASPECT, LOGO_MARGIN, TITLE, TITLE_OUTLINE, titleField,
   classicFields, MASTHEAD_KEY_SCALE, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
   PANEL_EXTENSION, panelExtensionMarkup, MASTHEAD_GAP, MASTHEAD_DROP, MASTHEAD_KEY, mastheadSpan, barMidAt,
-  DATE_BOXES, DATE_ROLE,
+  DATE_BOXES, DATE_ROLE, BAR_RAW, BAR_KEY_LINE,
 } from '../../src/scripts/cover-layout.js';
 import {
   placeArt, placeFurniture, planCover, planPicture, faceZone, faceZonesOnCanvas, realFaces, gridOf, estimateFace,
@@ -31,7 +31,9 @@ import {
   nameLine, NAME_DASH, dateParts, todayIssueDate, lineInk, anchorForInk, parsePoly, rectClearance, spanAt,
   fitCaption, fitDate, fitLineToSpan, CAPTION_GAP, CAPTION_KEY, DATE_MARGIN, DATE_SIZE, pointInPoly,
 } from '../../src/scripts/cover-text.js';
-import { chooseTitle, COMIC_PALETTE } from '../../src/scripts/cover-colours.js';
+import {
+  chooseTitle, COMIC_PALETTE, pictureCaptionColours, hueChroma, hueDistance, ART_MIN_GAP,
+} from '../../src/scripts/cover-colours.js';
 import {
   encodeB, symbolsB, decodeScanline, barcodeMarkup, barcodeText, ddmmyy, cleanB, QUIET, PATTERNS,
 } from '../../src/scripts/barcode128.js';
@@ -95,7 +97,7 @@ say('\n1. masthead: scaled 1.278, the bar edge to edge, the panels inside the tr
   const xs = bar.blue.map(([x]) => x);
   ok(Math.min(...xs) === BAR_SPAN.from && Math.max(...xs) === BAR_SPAN.to, 'the blue is one band across that whole span');
   const slope = (bar.bottomAt(4033) - bar.bottomAt(167)) / (4033 - 167);
-  ok(near(Math.atan(slope) * 180 / Math.PI, Math.atan(-0.07157) * 180 / Math.PI, 0.01), 'at the overlay\'s own angle', `${r1(Math.atan(slope) * 180 / Math.PI)} deg`);
+  ok(near(Math.atan(slope) * 180 / Math.PI, Math.atan(BAR_RAW.blueBottom[1]) * 180 / Math.PI, 0.01), 'at the overlay\'s own angle (its blue\'s lower edge)', `${r1(Math.atan(slope) * 180 / Math.PI)} deg`);
   ok(/data-role="masthead-bar"/.test(barMarkup()) && (barMarkup().match(/<path/g) || []).length === 3, 'drawn as vector: blue, its black lower edge, the top line');
 
   /* Rendered: no burst between the bar and either trim. Draw the bar over
@@ -600,6 +602,69 @@ say('\n13. the full-bleed cover: the same furniture over the whole picture, the 
   const t = chooseTitle(pair);
   ok(COMIC_PALETTE.some((p) => p.hex === t.hex) || ['#ffffff', '#000000'].includes(t.hex), 'the title colour is chosen from the palette against the picture\'s two colours', `${t.name} ${t.hex}, contrast ${t.contrast}`);
   ok(/pictureColours/.test(src) && /artColours\[1\] = pair\[0\]; artColours\[2\] = pair\[1\]/.test(src), 'the builder gives the caption boxes the picture\'s two colours');
+}
+
+/* ───────────────────────────────────────────── 14. the bar's key lines */
+say('\n14. the blue bar\'s two black key lines: one even thickness the whole length, into the wrap');
+{
+  const bar = barPolygons();
+  const sq = (b) => Math.hypot(1, b);
+  const xs = [BAR_SPAN.from, -800, 0, 167, 1000, 2100, 2800, 3500, 4033, 4200, 5000, BAR_SPAN.to];
+  /* Analytic: square to the edge, everywhere. */
+  const topT = xs.map((x) => (bar.blueTopAt(x) - bar.topAt(x)) / sq(BAR_RAW.blueTop[1]));
+  const botT = xs.map((x) => (bar.bottomAt(x) - bar.blueBottomAt(x)) / sq(BAR_RAW.blueBottom[1]));
+  ok(topT.every((t) => near(t, BAR_KEY_LINE, 0.01)) && BAR_KEY_LINE === 36, 'the top line is 36 thick from one end of the bar to the other', `${r1(Math.min(...topT))}..${r1(Math.max(...topT))}`);
+  ok(botT.every((t) => near(t, BAR_KEY_LINE, 0.01)), 'and so is the bottom line', `${r1(Math.min(...botT))}..${r1(Math.max(...botT))}`);
+  ok(xs.every((x) => near(bar.top[3][1] + (bar.top[2][1] - bar.top[3][1]) * (x - BAR_SPAN.from) / (BAR_SPAN.to - BAR_SPAN.from), bar.blueTopAt(x), 0.01)),
+    'the top line sits on the blue\'s top edge all the way across');
+  const blue = bar.blue;
+  ok(near(blue[0][1], bar.blueTopAt(BAR_SPAN.from), 1e-9) && near(blue[3][1], bar.blueBottomAt(BAR_SPAN.from), 1e-9), 'the blue keeps its shape');
+  /* Rendered: count black down each column at the line's middle, across the
+     wrap, the trim and the far side; each run ~36 tall (x sqrt(1+b^2)). */
+  const W = BAR_SPAN.to - BAR_SPAN.from, H = 1300, s = 0.5;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${BAR_SPAN.from} 0 ${W} ${H}" width="${W * s}" height="${H * s}"><rect x="${BAR_SPAN.from}" width="${W}" height="${H}" fill="#FF00FF"/>${barMarkup()}</svg>`;
+  const { data, info } = await render(svg, W * s);
+  const dark = (x, y) => { const i = (y * info.width + x) * 3; return data[i] < 60 && data[i + 1] < 60 && data[i + 2] < 60; };
+  const runs = (x) => { const px = Math.round((x - BAR_SPAN.from) * s); const out = []; let n = 0; for (let y = 0; y < info.height; y++) { if (dark(px, y)) n++; else if (n) { out.push(n / s); n = 0; } } if (n) out.push(n / s); return out; };
+  const cols = [-1500, -400, 200, 1200, 2400, 3300, 4000, 4600, 5700];
+  const meas = cols.map(runs);
+  ok(meas.every((r) => r.length === 2 && r.every((v) => Math.abs(v - BAR_KEY_LINE) <= 4)),
+    'rendered: two black lines in every column, each about 36 tall, from one wrap to the other', meas.map((r) => r.map(Math.round).join('/')).join(' '));
+}
+
+/* ───────────────────────────────────────────── 15. full-bleed caption colours */
+say('\n15. full-bleed caption colours: the picture\'s two vivid colours, or a palette pair');
+{
+  /* A baby on a grey sofa: mostly greys, a blue blanket, warm skin. */
+  const w = 200, h = 200, px = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    let c = [128 + ((x * 7 + y * 3) % 40), 122 + ((x * 5) % 30), 130 + ((y * 11) % 30)];   // grey-mauve, the majority
+    if (y > 120) c = [60, 60, 64];                                                     // dark grey
+    if (y > 130 && x > 40 && x < 160) c = [40, 110, 210];                              // the blanket
+    if (((x - 100) / 35) ** 2 + ((y - 70) / 45) ** 2 <= 1) c = [235, 180, 130];        // skin
+    px.set([...c, 255], i);
+  }
+  const got = pictureCaptionColours(px, w, h, 'example-baby');
+  const hue = (hex) => hueChroma(...[1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16))).h;
+  const blue = got.colours.find((c) => hue(c) > 190 && hue(c) < 250), warm = got.colours.find((c) => hue(c) >= 15 && hue(c) <= 60);
+  ok(got.source === 'picture' && blue && warm, 'greys ignored: the blanket blue and the warm skin tone', got.colours.join(' / '));
+  ok(hueDistance(hue(got.colours[0]), hue(got.colours[1])) >= ART_MIN_GAP, 'at least 40 degrees apart');
+  const grey = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < grey.length; i += 4) { const v = 40 + (i / 4) % 180; grey.set([v, v, v + 6, 255], i); }
+  const g1 = pictureCaptionColours(grey, w, h, 'grey-cat'), g2 = pictureCaptionColours(grey, w, h, 'grey-cat');
+  ok(g1.source === 'palette' && g1.colours.every((c) => COMIC_PALETTE.some((p) => p.hex === c)) && g1.colours[0] !== g1.colours[1],
+    'a picture with no vivid colours: a CSC palette pair, two different', `${g1.names.join('/')} ${g1.colours.join(' / ')}`);
+  ok(JSON.stringify(g1) === JSON.stringify(g2), 'stable for its slug');
+  /* The real baby, when its picture is on this machine. */
+  const real = 'C:/Users/chris/Documents/Comic Strip Canvas/Website Images/Personalised Examples 2026/photos/covers/styled/baby/styled-2k.jpg';
+  if (fs.existsSync(real)) {
+    const { data, info } = await sharp(real).resize(256, 256, { fit: 'inside' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const b = pictureCaptionColours(data, info.width, info.height, 'example-baby');
+    const hs = b.colours.map(hue);
+    ok(b.source === 'picture' && hs.some((x) => x > 180 && x < 250) && hs.some((x) => x >= 10 && x <= 65),
+      'the real baby picture: a blue and a warm skin/yellow', `${b.colours.join(' / ')} (hues ${hs.map(Math.round).join(', ')})`);
+  } else say('  (the real baby picture is not on this machine: skipped)');
 }
 
 say(`\n${pass} passed, ${fail} failed`);

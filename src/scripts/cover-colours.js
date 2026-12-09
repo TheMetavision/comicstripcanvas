@@ -62,3 +62,103 @@ export function chooseTitle(pair, palette = COMIC_PALETTE) {
   if (floor) best = { ...TITLE_WHITE, c: Math.min(contrastRatio(TITLE_WHITE.hex, pair[0]), contrastRatio(TITLE_WHITE.hex, pair[1])) };
   return { hex: best.hex, name: best.name, keyLine: keyLineFor(best.hex), contrast: Math.round(best.c * 100) / 100, floor };
 }
+
+/* ---------------------------------------------------------- hues */
+
+/** Hue in degrees, and chroma 0..1 -- how coloured, as opposed to grey, black or white. */
+export function hueChroma(r, g, b) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), c = mx - mn;
+  if (!c) return { h: 0, c: 0 };
+  let h;
+  if (mx === r) h = ((g - b) / c) % 6;
+  else if (mx === g) h = (b - r) / c + 2;
+  else h = (r - g) / c + 4;
+  return { h: (h * 60 + 360) % 360, c: c / 255 };
+}
+
+export const hueDistance = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+
+export const HUE_BINS = 36;
+
+/** FNV-1a, 32 bit: a stable number for a slug, the same on every machine and run. */
+export function slugHash(s) {
+  let h = 0x811c9dc5;
+  for (const ch of String(s)) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/* What counts as a colour worth putting on a box. */
+export const ART_NEAR_BLACK = 40;     // brightest channel below this: near-black
+export const ART_NEAR_WHITE = 225;    // darkest channel above this: near-white
+export const ART_MIN_CHROMA = 0.2;    // chroma below this: grey
+export const ART_MIN_GAP = 40;        // degrees between the two colours
+
+export const hexOf = (r, g, b) => '#' + [r, g, b].map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
+
+/**
+ * Two vivid colours that are in the artwork.
+ *
+ * Every pixel that is not near-black, near-white or grey votes for its hue
+ * (36 bins of 10 degrees) with its chroma. The strongest hue -- a bin with its
+ * two neighbours -- gives the first colour; the strongest whose colour is at
+ * least 40 degrees from the first gives the second. Each colour is the
+ * chroma-squared weighted mean of the pixels in its bin, which keeps it to
+ * the vivid end of what is actually there rather than averaging it towards
+ * grey. Same pixels, same answer.
+ *
+ * @returns {{first, second, hues, weights} | null}  null when the artwork has
+ *          fewer than two hue families to give
+ */
+export function artworkColours(rgba, w, h, { alphaMin = 128 } = {}) {
+  const wt = new Float64Array(HUE_BINS), acc = Array.from({ length: HUE_BINS }, () => [0, 0, 0, 0]);
+  for (let i = 0; i < w * h * 4; i += 4) {
+    if (rgba[i + 3] < alphaMin) continue;
+    const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    if (mx < ART_NEAR_BLACK || mn > ART_NEAR_WHITE) continue;
+    const { h: hue, c } = hueChroma(r, g, b);
+    if (c < ART_MIN_CHROMA) continue;
+    const k = Math.floor(hue / (360 / HUE_BINS)) % HUE_BINS, c2 = c * c;
+    wt[k] += c;
+    acc[k][0] += r * c2; acc[k][1] += g * c2; acc[k][2] += b * c2; acc[k][3] += c2;
+  }
+  const score = (k) => wt[(k + HUE_BINS - 1) % HUE_BINS] + wt[k] + wt[(k + 1) % HUE_BINS];
+  const colourOf = (k) => (acc[k][3] ? hexOf(acc[k][0] / acc[k][3], acc[k][1] / acc[k][3], acc[k][2] / acc[k][3]) : null);
+  const hueOfHex = (hex) => hueChroma(...rgbOf(hex)).h;
+  /* Ranked by neighbourhood strength; only bins that hold pixels themselves. */
+  const ranked = [...Array(HUE_BINS).keys()].filter((k) => wt[k] > 0)
+    .sort((a, b) => score(b) - score(a) || a - b);
+  if (!ranked.length) return null;
+  const first = colourOf(ranked[0]);
+  const h1 = hueOfHex(first);
+  const k2 = ranked.slice(1).find((k) => hueDistance(hueOfHex(colourOf(k)), h1) >= ART_MIN_GAP);
+  if (k2 === undefined) return null;
+  const second = colourOf(k2);
+  return {
+    first, second, hues: [Math.round(h1), Math.round(hueOfHex(second))],
+    weights: [Math.round(score(ranked[0]) * 10) / 10, Math.round(score(k2) * 10) / 10],
+  };
+}
+
+
+/**
+ * A full-bleed cover's two caption-box colours: the picture's two vivid
+ * colours (artworkColours: the strongest vivid hue, then the strongest at
+ * least 40 degrees from it -- greys, near-whites and near-blacks never vote),
+ * or, for a picture without two, a CSC palette pair chosen by slug as the
+ * icons choose theirs (stable, never the same colour twice).
+ *
+ * @returns {{colours: [string, string], source: 'picture'|'palette', names?: string[]}}
+ */
+export function pictureCaptionColours(rgba, w, h, slug = '') {
+  const art = artworkColours(rgba, w, h);
+  if (art) return { colours: [art.first, art.second], source: 'picture', hues: art.hues };
+  const n = COMIC_PALETTE.length;
+  const i = slugHash(`${slug}:quote`) % n;
+  let j = slugHash(`${slug}:attribution`) % n;
+  if (j === i) j = (j + 1) % n;
+  return { colours: [COMIC_PALETTE[i].hex, COMIC_PALETTE[j].hex], source: 'palette', names: [COMIC_PALETTE[i].name, COMIC_PALETTE[j].name] };
+}

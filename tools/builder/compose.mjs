@@ -378,7 +378,7 @@ export async function writePadded(src, dst, pad) {
  * except the title colour, which is the sheet's choice and needs the burst
  * the page actually ended up with.
  */
-export async function buildDesign(page, { fileUrl, name, fields, burst, overrides, face, faces, furniture, barcode, title, fullBleed = false }) {
+export async function buildDesign(page, { fileUrl, name, fields, burst, overrides, face, faces, furniture, barcode, title, fullBleed = false, slug = '' }) {
   const first = await page.evaluate(async (a) => {
     const H = window.__cscStudio;
     H.template(a.fullBleed ? 'cover-fullbleed' : 'cover');
@@ -396,11 +396,11 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
        furniture overrides; the barcode's text before the export. */
     if (a.barcode) H.setBarcode(a.barcode);
     const fit = H.fitSubject(a.panel, a.faces
-      ? { ...a.overrides, faces: a.faces, furniture: a.furniture }
+      ? { ...a.overrides, faces: a.faces, furniture: a.furniture, ...(a.fullBleed ? { slug: a.slug } : {}) }
       : (a.withFace ? { ...a.overrides, face: a.face } : a.overrides));
     let colours = null;
     /* The full-bleed cover's colours are its picture's (fitSubject took them). */
-    if (a.fullBleed) colours = { colours: fit.colours || null, picture: true };
+    if (a.fullBleed) colours = { colours: fit.colours || null, picture: true, source: fit.colourSource || null, names: fit.colourNames || null };
     else if (a.burst.mode === 'sample') colours = H.sampleColours();
     else if (a.burst.mode === 'hex') colours = H.setBg(a.burst.value);
     const art = H.exportDesign().recipe.background;
@@ -411,7 +411,7 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
   }, {
     panel: ART_PANEL, fileUrl, name, type: MIME_BY_EXT[path.extname(name).toLowerCase()] || 'image/png',
     fields, burst, overrides: overrides || {}, face: face || null, withFace: face !== undefined,
-    faces: faces || null, furniture: furniture || {}, barcode: barcode || null, fullBleed,
+    faces: faces || null, furniture: furniture || {}, barcode: barcode || null, fullBleed, slug,
   });
 
   let titleChoice = null;
@@ -1041,7 +1041,7 @@ export async function main(argv, {
         dropPath = FULL ? art.picturePath : art.cutoutPath;
         built = await buildDesign(session.page, {
           fileUrl: server.offer(dropPath), name: dropName(dropPath, fs.readFileSync(dropPath)).name, fields, burst, overrides,
-          title, faces: detected ? detected.faces : [], furniture, barcode, fullBleed: FULL,
+          title, faces: detected ? detected.faces : [], furniture, barcode, fullBleed: FULL, slug,
         });
 
         /* The Classic layout sizes the cut-out against the title itself
@@ -1066,7 +1066,9 @@ export async function main(argv, {
         rec.furnitureOverrides = Object.keys(furniture || {});
         rec.furnitureWarnings = built.fit.warnings || [];
         rec.needsPlacementPieces = built.fit.needsPlacement || [];
-        rec.burst = burst.mode === 'hex'
+        /* The full bleed has no burst: its caption boxes took the picture's two vivid colours, or a palette pair. */
+        rec.burst = FULL ? { mode: (built.colours && built.colours.source) || 'picture', pair: (built.colours && built.colours.colours) || null, names: (built.colours && built.colours.names) || null }
+          : burst.mode === 'hex'
           ? { mode: burst.auto ? 'auto' : 'hex', pair: burst.value, names: burst.names || null, scores: burst.scores || null,
             qualifying: burst.qualifying || null, fellBack: burst.fellBack ?? null, dominant: burst.dominant || null }
           : { mode: burst.mode };
@@ -1307,7 +1309,8 @@ export async function main(argv, {
               ? `, bleeds the trim but not a Small gallery wrap (short ${Object.entries(rec.bleed.gallery.short).filter(([, v]) => v > 0).map(([e, v]) => `${e} ${v}`).join(', ')})` : '')
             + (rec.titleNudge ? `, title down ${rec.titleNudge}` : '')
             + (rec.mouthOverlap ? ', title over mouth/chin' : '')
-            + (rec.burst.pair ? `, burst ${rec.burst.names ? rec.burst.names.join('/') : rec.burst.pair.join('/')}` : `, burst ${rec.burst.mode}`)
+            + (rec.picture && rec.burst.pair ? `, caption boxes ${rec.burst.pair.join('/')} (${rec.burst.mode === 'palette' ? `no vivid colours: palette ${(rec.burst.names || []).join('/')}` : 'from the picture'})`
+              : rec.burst.pair ? `, burst ${rec.burst.names ? rec.burst.names.join('/') : rec.burst.pair.join('/')}` : `, burst ${rec.burst.mode}`)
             + (rec.titleColour ? `, title ${rec.titleColour.name || rec.titleColour.hex}` : '')
             + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`
             + (fit ? `, top ${Math.round(fit.top)} bottom ${Math.round(fit.bottom)}` : '')
