@@ -592,6 +592,12 @@ const builderData = JSON.stringify(resolvePaletteTokens({
     src: url('/builder/fonts/LuckiestGuy-Regular.ttf') format('truetype');
     font-display: block;
   }
+  /* The Classic cover's title (OFL, public/builder/fonts/Bangers-OFL.txt). */
+  @font-face {
+    font-family: 'Bangers';
+    src: url('/builder/fonts/Bangers-Regular.ttf') format('truetype');
+    font-display: block;
+  }
 
   /* These rules are global on purpose, and every selector is prefixed with
      .csc-builder so nothing leaks into the rest of the site.

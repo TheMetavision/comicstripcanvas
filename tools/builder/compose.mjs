@@ -60,7 +60,7 @@ import {
 } from './_cli.mjs';
 import {
   DEFAULT_ART_ROOT, DEFAULT_SITE, ART_PANEL, readSheet, resolveArt, textFieldsFor, parseBurst,
-  parseOverrides, planRows, readRunLogs, previouslyReplaced, postSave, postRerender, renderMarks,
+  parseOverrides, parseFurniture, barcodeFor, planRows, readRunLogs, previouslyReplaced, postSave, postRerender, renderMarks,
   waitForRender, dryRunReport, uploadKeys, parseTitleColour, chooseBurst, subjectHues,
   chooseTitle, keyLineFor, idsFileFor, readIds, appendId, createdIds, routeRow, duplicateCheck, copyPatch,
   studioSaveCreates, CATEGORY_FOR_TEMPLATE,
@@ -70,7 +70,6 @@ import {
   coverBleedTarget, cutEdges, bleedShortfall,
 } from './compose-lib.mjs';
 import { WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
-import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 import {
   STRIP_PANELS, listStills, pickStills, picksFileFor, writePicks, readPicks, parsePanelsCell, styledFor,
   styleCommand, stripBackground, parseBackground, planPanelCrop, stripSlugCheck,
@@ -374,7 +373,7 @@ export async function writePadded(src, dst, pad) {
  * except the title colour, which is the sheet's choice and needs the burst
  * the page actually ended up with.
  */
-export async function buildDesign(page, { fileUrl, name, fields, burst, overrides, face, title }) {
+export async function buildDesign(page, { fileUrl, name, fields, burst, overrides, face, faces, furniture, barcode, title }) {
   const first = await page.evaluate(async (a) => {
     const H = window.__cscStudio;
     H.template('cover');
@@ -388,15 +387,24 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
        and the outline is only right once its own font has loaded. */
     H.setText(a.fields);
     if (document.fonts && document.fonts.ready) await document.fonts.ready;
-    const fit = H.fitSubject(a.panel, a.withFace ? { ...a.overrides, face: a.face } : a.overrides);
+    /* The Classic layout: every face the detector found, and the sheet's
+       furniture overrides; the barcode's text before the export. */
+    if (a.barcode) H.setBarcode(a.barcode);
+    const fit = H.fitSubject(a.panel, a.faces
+      ? { ...a.overrides, faces: a.faces, furniture: a.furniture }
+      : (a.withFace ? { ...a.overrides, face: a.face } : a.overrides));
     let colours = null;
     if (a.burst.mode === 'sample') colours = H.sampleColours();
     else if (a.burst.mode === 'hex') colours = H.setBg(a.burst.value);
     const art = H.exportDesign().recipe.background;
-    return { placed, fit, colours, art, titlePoly: H.fieldOutline('title') };
+    /* After the colours: "Take colours from photo" places the furniture
+       again (against the same faces), so this is where it finally is. */
+    const layout = a.faces ? H.coverLayout() : null;
+    return { placed, fit, colours, art, layout, titlePoly: H.fieldOutline('title') };
   }, {
     panel: ART_PANEL, fileUrl, name, type: MIME_BY_EXT[path.extname(name).toLowerCase()] || 'image/png',
     fields, burst, overrides: overrides || {}, face: face || null, withFace: face !== undefined,
+    faces: faces || null, furniture: furniture || {}, barcode: barcode || null,
   });
 
   let titleChoice = null;
@@ -854,7 +862,7 @@ export async function main(argv, {
       const timings = {};
       let session = null;
       try {
-        let art, fields, burst, title, overrides, detected, iconArt, iconWords, iconCols, iconTemplate, iconArtColours;
+        let art, fields, burst, title, overrides, furniture, barcode, detected, iconArt, iconWords, iconCols, iconTemplate, iconArtColours;
         let stripFolder, stripNames, stripFiles, bgWant;
         if (STRIP) {
           const folderName = String(row['Strip folder'] || '').trim();
@@ -903,7 +911,11 @@ export async function main(argv, {
           burst = await resolveBurst(parseBurst(row['Burst colour']), art.cutoutPath, slug);
           title = parseTitleColour(row['Title colour']);
           overrides = parseOverrides(row);
-          detected = Object.keys(overrides).length ? null : findFace(art.cutoutPath);
+          furniture = parseFurniture(row);
+          barcode = barcodeFor(row, slug);
+          /* Always: an art override still needs the faces, to keep the
+             furniture off them. */
+          detected = findFace(art.cutoutPath);
           rec.files = art.files;
           rec.cutout = art.cutoutPath;
         }
@@ -1010,66 +1022,42 @@ export async function main(argv, {
         dropPath = art.cutoutPath;
         built = await buildDesign(session.page, {
           fileUrl: server.offer(art.cutoutPath), name: dropName(art.cutoutPath, fs.readFileSync(art.cutoutPath)).name, fields, burst, overrides,
-          title, ...(detected ? { face: detected.face } : {}),
+          title, faces: detected ? detected.faces : [], furniture, barcode,
         });
 
-        /* The face fit could not reach the target: pad the top and sides with
-           transparency and fit again, before settling for the old rule.
-           Never with overrides (detected is null then), never the bottom,
-           never the original file. If padding cannot help, the first
-           decision stands -- fallback or NEEDS PLACEMENT. */
+        /* The Classic layout sizes the cut-out against the title itself
+           (cover-furniture.js placeArt), so the old padded-copy retry is gone:
+           there is no face target left for padding to reach. */
         rec.padding = null;
-        if (detected && detected.face && ['needs-placement', 'fallback'].includes(built.fit.status)) {
-          const plan = padForFace({
-            natW: built.placed.natW, natH: built.placed.natH, panel: built.fit.panel, face: detected.face,
-            bounds: built.fit.bounds, titlePoly: built.titlePoly, boxPoly: built.fit.boxOutline,
-            pageBottom: built.recipe.canvas.height,
-          });
-          rec.padPlan = { ok: plan.ok, pad: plan.pad, reason: plan.reason || null };
-          if (!plan.ok) {
-            if (built.fit.status === 'needs-placement') built.fit.reason = `${built.fit.reason}; padding cannot help: ${plan.reason}`;
-          } else {
-            const padded = await writePadded(art.cutoutPath, path.join(outDir, 'padded', `${slug}-padded.png`), plan.pad);
-            await session.context.close();
-            session = await openStudio(browser, server.origin, { secret });
-            const again = await buildDesign(session.page, {
-              fileUrl: server.offer(padded.file), name: dropName(padded.file, fs.readFileSync(padded.file)).name, fields, burst, overrides, title,
-              face: { ...detected.face, x: detected.face.x + plan.pad.left, y: detected.face.y + plan.pad.top },
-            });
-            const img = again.fit.image, kk = img.w / again.placed.natW;
-            const bottom = again.fit.bounds ? img.y + (again.fit.bounds.y1 + 1) * kk : -Infinity;
-            const faceTop = again.fit.face ? again.fit.face.top : -Infinity;
-            const why = again.fit.status !== 'face' ? `the face fit still failed (${again.fit.reason})`
-              : bottom < built.recipe.canvas.height ? `the bottom no longer bleeds (ends at y ${Math.round(bottom)})`
-                : faceTop < COVER_FACE_FIT.faceTopMin - 0.5 ? `the face sits at y ${Math.round(faceTop)}, above ${COVER_FACE_FIT.faceTopMin}`
-                  : null;
-            rec.padding = { ...plan.pad, file: padded.file, bytes: padded.bytes, size: [padded.width, padded.height],
-              depth: padded.depth, channels: padded.channels, icc: padded.icc, used: !why };
-            if (why) {
-              if (built.fit.status === 'needs-placement') {
-                built.fit.reason = `padded (top ${plan.pad.top}, left ${plan.pad.left}, right ${plan.pad.right}) but ${why}`;
-              }
-            } else {
-              built = again;
-              dropPath = padded.file;
-            }
-          }
-        }
         timings.build = Date.now() - t1;
         rec.placement = built.fit.status;
         rec.placementReason = built.fit.reason;
         rec.titleNudge = built.fit.titleNudge || 0;
-        rec.maxTitleNudge = built.fit.maxNudge;
-        rec.mouthOverlap = built.fit.mouthClear === null ? null : !built.fit.mouthClear;
+        rec.maxTitleNudge = built.fit.maxNudge ?? null;
+        rec.mouthOverlap = built.fit.mouthClear == null ? null : !built.fit.mouthClear;
         rec.faceBox = detected ? detected.face : null;
         rec.facesFound = detected ? detected.faces.length : null;
-        rec.faceOnCover = built.fit.face;
+        rec.facesPlanned = built.fit.faces ?? null;
+        rec.faceOnCover = built.fit.face || null;
+        rec.artScale = built.fit.artScale ?? null;
+        rec.artAdjusted = built.fit.adjusted || null;
+        /* Where the badge, caption and barcode went, and the barcode's text. */
+        rec.furniture = built.layout ? built.layout.furniture : null;
+        rec.barcode = built.layout ? built.layout.barcode : null;
+        rec.furnitureOverrides = Object.keys(furniture || {});
+        rec.furnitureWarnings = built.fit.warnings || [];
+        rec.needsPlacementPieces = built.fit.needsPlacement || [];
         rec.burst = burst.mode === 'hex'
           ? { mode: burst.auto ? 'auto' : 'hex', pair: burst.value, names: burst.names || null, scores: burst.scores || null,
             qualifying: burst.qualifying || null, fellBack: burst.fellBack ?? null, dominant: burst.dominant || null }
           : { mode: burst.mode };
         rec.titleColour = built.title;
         needsPlacement = rec.placement === 'needs-placement';
+        if (rec.needsPlacementPieces.length) {
+          const why = rec.needsPlacementPieces.map((id) => `${id}: ${(built.fit.placementReasons || {})[id] || 'no spot'}`).join('; ');
+          rec.placementReason = rec.placementReason ? `${rec.placementReason}; ${why}` : why;
+          needsPlacement = true;
+        }
         /* Where the subject actually landed, read off the image as layout()
            left it -- which is the override's placement when there is one,
            not the automatic fit's. */
@@ -1291,6 +1279,10 @@ export async function main(argv, {
             + `${rec.placement}${rec.placement === 'fallback' ? ` (${rec.placementReason})` : ''}`
             + (rec.padding && rec.padding.used ? ` on a padded copy (top ${rec.padding.top}, left ${rec.padding.left}, right ${rec.padding.right})` : '')
             + `, zoom ${rec.fit.zoom}`
+            + (rec.artScale ? `, art ${rec.artScale}x width (${rec.facesPlanned} face${rec.facesPlanned === 1 ? '' : 's'})` : '')
+            + (rec.furniture ? `, badge ${rec.furniture.badge.x},${rec.furniture.badge.y} @${rec.furniture.badge.scale}`
+              + `, caption ${rec.furniture.caption.x},${rec.furniture.caption.y}, barcode ${rec.furniture.barcode.x},${rec.furniture.barcode.y} "${rec.barcode}"` : '')
+            + (rec.furnitureWarnings.length ? `, WARN ${rec.furnitureWarnings.join('; ')}` : '')
             + (rec.bleed && rec.bleed.ok && !rec.bleed.gallery.ok
               ? `, bleeds the trim but not a Small gallery wrap (short ${Object.entries(rec.bleed.gallery.short).filter(([, v]) => v > 0).map(([e, v]) => `${e} ${v}`).join(', ')})` : '')
             + (rec.titleNudge ? `, title down ${rec.titleNudge}` : '')
@@ -1340,7 +1332,7 @@ export async function main(argv, {
   printSummary({ label: `compose ${mode}`, rows: results, summary, runFile, outDir, log });
   const flagged = results.filter((r) => r.result === 'needs placement');
   if (flagged.length) {
-    log(`  NEEDS PLACEMENT (${flagged.length}): set Zoom / OffsetX / OffsetY in the sheet, or place them in the studio`);
+    log(`  NEEDS PLACEMENT (${flagged.length}): set Zoom / OffsetX / OffsetY (the art) or LaunchX/LaunchY/LaunchScale, CaptionX/CaptionY, BarcodeX/BarcodeY (the piece named) in the sheet, or place them in the studio`);
     for (const r of flagged) log(`    ${r.slug.padEnd(24)} ${r.placementReason || r.detail}`);
     log('');
   }

@@ -115,5 +115,49 @@
       "replaces": "Grinched",
       "rotationDeg": 0.0
     }
-  ]
+  ],
+  "classicLayout": {
+    "note": "The Classic cover's December 2026 layout replaces overlay.png on the Classic template. The full-bleed template and scenes saved earlier still use overlay.png. Source of truth: src/scripts/cover-layout.js.",
+    "layerOrder": [
+      "background.png",
+      "art",
+      "masthead bar (vector)",
+      "parts/panel.png",
+      "parts/stamp.png",
+      "../csc-logo-stamp.png",
+      "parts/badge.png (movable)",
+      "barcode (vector, movable)",
+      "caption box (movable)",
+      "text"
+    ],
+    "masthead": {
+      "scale": 1.278,
+      "from": [
+        508,
+        455
+      ],
+      "to": [
+        42,
+        84
+      ],
+      "safeMarginFromTrim": 100,
+      "trim": [
+        167,
+        4033
+      ]
+    },
+    "title": {
+      "font": "Bangers-Regular.ttf",
+      "fontSize": 728,
+      "rotationDeg": 2,
+      "capTop": 574,
+      "outline": {
+        "key": 0.13,
+        "outer": 0.12
+      }
+    },
+    "fonts": {
+      "title": "Bangers (SIL OFL 1.1)"
+    }
+  }
 }

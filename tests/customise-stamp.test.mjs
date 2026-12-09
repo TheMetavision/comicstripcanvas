@@ -139,6 +139,17 @@ test('a product with no stamp: a stamp sent by the customer is refused', () => {
   assert.equal(lockStamp(svgWith({ plate: '', logo: '', clip: '' }), customerRecipe({ logo: null }), plain).ok, true);
 });
 
+test('the Classic layout: its fixed parts pass as tokens, a part pointed anywhere else is refused', () => {
+  const PARTS = ['panel', 'stamp', 'logo-stamp', 'badge', 'barcode-label']
+    .map((n) => `<image href="{{PART:${n}}}" x="0" y="0" width="10" height="10" data-role="part" data-part="${n}"/>`).join('');
+  const plain = { svg: svgWith({ plate: '', logo: '', clip: '', extra: PARTS }), recipe: { ...SOURCE.recipe, logo: null } };
+  const r = lockStamp(svgWith({ plate: '', logo: '', clip: '', extra: PARTS }), customerRecipe({ logo: null }), plain);
+  assert.equal(r.ok, true, r.error);
+  assert.ok(r.svg.includes('{{PART:logo-stamp}}'));
+  const elsewhere = '<image href="/builder/csc-logo-stamp.png" x="0" y="0" width="10" height="10" data-role="part" data-part="logo-stamp"/>';
+  assert.equal(lockStamp(svgWith({ plate: '', logo: '', clip: '', extra: elsewhere }), customerRecipe({ logo: null }), plain).ok, false);
+});
+
 /* ---------- the real save path ---------- */
 
 const { default: handler } = await import('../netlify/functions/personalise-save.mjs');

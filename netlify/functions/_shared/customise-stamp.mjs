@@ -27,7 +27,9 @@ const LOGO_CLIP = /<clipPath\b[^>]*\bid\s*=\s*["']logoClip["'][^>]*>[\s\S]*?<\/c
 const ANY_IMAGE = /<image\b[^>]*?>/gi;
 const HREF = /\b(?:xlink:)?href\s*=\s*(["'])(.*?)\1/gi;
 /* Every image in an exported scene is a token the renderer resolves itself. */
-const TOKEN = /^\{\{(?:IMAGE:[A-Za-z0-9._-]{1,64}|OVERLAY|BACKGROUND|LOGO)\}\}$/;
+/* PART:name is a fixed piece of the Classic cover; the renderer resolves only
+   the names in render.mjs PART_FILES, so a part cannot be pointed elsewhere. */
+const TOKEN = /^\{\{(?:IMAGE:[A-Za-z0-9._-]{1,64}|OVERLAY|BACKGROUND|LOGO|PART:[A-Za-z0-9-]{1,32})\}\}$/;
 
 const count = (re, s) => (s.match(re) || []).length;
 /* Written the way the builder writes them (unrounded), so a rebuilt stamp matches. */

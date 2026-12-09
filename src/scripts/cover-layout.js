@@ -1,0 +1,264 @@
+/**
+ * cover-layout.js
+ * ---------------------------------------------------------------------------
+ * Where every fixed piece of the Classic cover goes, in canvas units on the
+ * 4200 x 5800 cover canvas. One module, imported by the builder (studio and
+ * customer), compose and the tests, so the layout is written down once.
+ *
+ * THE MASTHEAD
+ * The masthead block of the old overlay (overlay-print.png, x 508..3710,
+ * y 455..1600) is scaled up by MAST_K = 1.278 about its top-left corner and
+ * moved to the top: raw (508, 455) lands on (42, 84). It is then split in two,
+ * because the two halves follow different rules:
+ *
+ *   - the blue bar runs edge to edge. It is redrawn as vector from its
+ *     measured edges (BAR_RAW, straight lines fitted to overlay-print.png to
+ *     within 1.2 px) and carried well past both trims into the wrap, so the
+ *     burst can never show between the bar and the trim on either side;
+ *   - the fixed panels (the red 92 panel with the issue and date boxes, and
+ *     the publisher stamp) stay SAFE_MARGIN inside the trim, so nothing folds
+ *     round the edge of a canvas. They keep the masthead's scale and height
+ *     and only slide sideways: the 92 panel's left border to SAFE.left, the
+ *     stamp's right edge (its drop shadow included) to SAFE.right.
+ *
+ * THE TRIM IS NOT THE CANVAS EDGE. Every portrait size is 2:3 and the cover is
+ * printed with fit 'fill', so the printed page is x 167..4033 of the 4200-wide
+ * canvas at every size (TRIM, from print-geometry). The approved mock-up was
+ * drawn with the canvas edge as the trim (92 panel at x 104, stamp right at
+ * 4086, badge at x 28, barcode to 4095); taken literally those are 60-140
+ * units outside the printed page. The mock-up's own rule -- about 100 units
+ * inside the trim -- is applied against the real trim instead, which moves
+ * the panels about 160 units in on each side and leaves their size and height
+ * as drawn.
+ *
+ * THE TITLE sits directly under the bar, in Bangers, rotated 2 degrees rising
+ * to the right, its cap tops at y 574 at size 728. Its box is the space between
+ * the 92 panel and the stamp (both reach below the title's top), so a long
+ * title shrinks rather than run into either.
+ */
+import { geom, faceBox } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
+
+export const COVER_CANVAS = Object.freeze({ width: 4200, height: 5800 });
+
+/** The printed page on the cover canvas, the worst case over every portrait size. */
+export const TRIM = Object.freeze((() => {
+  let left = -Infinity, right = Infinity, top = -Infinity, bottom = Infinity;
+  for (const z of builderSizes('portrait')) {
+    const g = geom(COVER_CANVAS, { w: z.w, h: z.h }, 'fill', 0);
+    const b = faceBox(COVER_CANVAS, g);
+    left = Math.max(left, b.left); right = Math.min(right, b.right);
+    top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom);
+  }
+  return { left: Math.round(left), right: Math.round(right), top: Math.round(top), bottom: Math.round(bottom) };
+})());
+
+/** Nothing that must not fold round the canvas edge comes closer than this to the trim. */
+export const SAFE_MARGIN = 100;
+export const SAFE = Object.freeze({
+  left: TRIM.left + SAFE_MARGIN, right: TRIM.right - SAFE_MARGIN,
+  top: TRIM.top + SAFE_MARGIN, bottom: TRIM.bottom - SAFE_MARGIN,
+});
+
+/* ---------------------------------------------------------------- masthead */
+
+export const MAST_K = 1.278;
+const MAST_RAW0 = Object.freeze({ x: 508, y: 455 });
+const MAST_AT = Object.freeze({ x: 42, y: 84 });
+/** A point of the old overlay, through the masthead's scale and move (before any sideways slide). */
+export const mastX = (x) => MAST_AT.x + (x - MAST_RAW0.x) * MAST_K;
+export const mastY = (y) => MAST_AT.y + (y - MAST_RAW0.y) * MAST_K;
+const rawX = (x) => MAST_RAW0.x + (x - MAST_AT.x) / MAST_K;
+
+/**
+ * Where each part is cut from overlay-print.png (tools/builder/build-cover-parts.mjs).
+ * `visible` is the part's own edge within the crop where that differs (the
+ * stamp's shadow ends before its crop does).
+ */
+export const PART_SOURCE = Object.freeze({
+  panel: Object.freeze({ x: 556, y: 455, w: 517, h: 1140 }),
+  stamp: Object.freeze({ x: 3285, y: 570, w: 395, h: 470, shadow: 14, visibleLeft: 3292, visibleRight: 3666 }),
+  badge: Object.freeze({ x: 575, y: 2139, w: 811, h: 948 }),
+  'barcode-label': Object.freeze({ x: 3203, y: 4290, w: 48, h: 585 }),
+});
+
+/** How far each fixed panel slides sideways from the masthead's own mapping. */
+export const PANEL_DX = SAFE.left - mastX(PART_SOURCE.panel.x);
+export const STAMP_DX = SAFE.right - mastX(PART_SOURCE.stamp.visibleRight);
+
+const placed = (src, dx) => ({
+  x: mastX(src.x) + dx, y: mastY(src.y), w: src.w * MAST_K, h: src.h * MAST_K,
+});
+export const PANEL_RECT = Object.freeze(placed(PART_SOURCE.panel, PANEL_DX));
+export const STAMP_RECT = Object.freeze(placed(PART_SOURCE.stamp, STAMP_DX));
+/** The stamp's own left edge (the crop starts a few pixels before it). */
+export const STAMP_LEFT = mastX(PART_SOURCE.stamp.visibleLeft) + STAMP_DX;
+
+/**
+ * The bar's edges in the old overlay's pixels, y = a + b * x, fitted to the
+ * columns between the panel and the stamp. The thin top line is a wedge that
+ * thins to nothing at TOP_LINE_END and is TOP_LINE_AT thick at x 1150.
+ */
+export const BAR_RAW = Object.freeze({
+  blueTop: [570.48, -0.03144],
+  blueBottom: [889.90, -0.06475],
+  lineBottom: [930.66, -0.07157],
+  topLineEnd: 2200, topLineAt: [1150, 26], topLineMax: 44,
+  blue: '#127BBF', line: '#040707',
+});
+const lineAt = ([a, b], x) => a + b * x;
+
+/** How far the bar is drawn either side: past the widest gallery wrap any size can have. */
+export const BAR_SPAN = Object.freeze({ from: -1700, to: 5900 });
+
+/** The bar as three polygons in canvas units: the blue, its black lower edge, its thin top line. */
+export function barPolygons(span = BAR_SPAN) {
+  const at = (edge, x) => mastY(lineAt(BAR_RAW[edge], rawX(x)));
+  const xs = [span.from, span.to];
+  const pts = (top, bottom) => [
+    ...xs.map((x) => [x, top(x)]), ...xs.slice().reverse().map((x) => [x, bottom(x)]),
+  ];
+  const blueTop = (x) => at('blueTop', x), blueBottom = (x) => at('blueBottom', x), lineBottom = (x) => at('lineBottom', x);
+  const [x0, t0] = BAR_RAW.topLineAt;
+  const thick = (x) => Math.min(BAR_RAW.topLineMax,
+    Math.max(0, t0 * (BAR_RAW.topLineEnd - rawX(x)) / (BAR_RAW.topLineEnd - x0))) * MAST_K;
+  const endX = mastX(BAR_RAW.topLineEnd);
+  /* The wedge's thick end is capped, so it has a corner where the cap stops. */
+  const capX = mastX(BAR_RAW.topLineEnd - BAR_RAW.topLineMax * (BAR_RAW.topLineEnd - x0) / t0);
+  const top = [[span.from, blueTop(span.from) - thick(span.from)], [capX, blueTop(capX) - thick(capX)],
+    [endX, blueTop(endX)], [capX, blueTop(capX)], [span.from, blueTop(span.from)]];
+  return {
+    blue: pts(blueTop, blueBottom),
+    bottom: pts(blueBottom, lineBottom),
+    top,
+    /** The bar's lowest edge at x, for keeping things out from under it. */
+    bottomAt: (x) => lineBottom(x),
+  };
+}
+
+/** The bar as SVG markup: data-role="masthead-bar" so exports and tests can find it. */
+export function barMarkup() {
+  const p = barPolygons();
+  const d = (pts) => `M${pts.map(([x, y]) => `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`).join('L')}Z`;
+  return `<g data-role="masthead-bar"><path d="${d(p.blue)}" fill="${BAR_RAW.blue}"/>`
+    + `<path d="${d(p.bottom)}" fill="${BAR_RAW.line}"/><path d="${d(p.top)}" fill="${BAR_RAW.line}"/></g>`;
+}
+
+/* ------------------------------------------------------------ stamp logo */
+
+/** The stamp logo's shape: its box in the stamp's white window, 66:51. */
+export const LOGO_ASPECT = 66 / 51;
+/** The stamp's white window in the old overlay's pixels. */
+const STAMP_WINDOW_RAW = Object.freeze({ x0: 3354, y0: 640, x1: 3591, y1: 822 });
+export const LOGO_MARGIN = 20;
+/** The logo's box: the white window after the scale-up and slide, less LOGO_MARGIN, at 66:51, centred. */
+export const LOGO_RECT = Object.freeze((() => {
+  const x0 = mastX(STAMP_WINDOW_RAW.x0) + STAMP_DX + LOGO_MARGIN, x1 = mastX(STAMP_WINDOW_RAW.x1) + STAMP_DX - LOGO_MARGIN;
+  const y0 = mastY(STAMP_WINDOW_RAW.y0) + LOGO_MARGIN, y1 = mastY(STAMP_WINDOW_RAW.y1) - LOGO_MARGIN;
+  let w = x1 - x0, h = y1 - y0;
+  if (w / h > LOGO_ASPECT) w = h * LOGO_ASPECT; else h = w / LOGO_ASPECT;
+  return { x: (x0 + x1 - w) / 2, y: (y0 + y1 - h) / 2, w, h };
+})());
+
+/* ----------------------------------------------------------------- fields */
+
+/** Which piece each fixed masthead field rides with. */
+const FIELD_PIECE = Object.freeze({
+  'page-count': 'panel', 'issue-number': 'panel', 'issue-date': 'panel', publisher: 'stamp',
+});
+
+/**
+ * The masthead words' box: on the bar, between the panel and the stamp, its
+ * centre on the bar's centre line there.
+ */
+export const MASTHEAD_GAP = 40;
+function mastheadWords(f) {
+  const x0 = PANEL_RECT.x + PANEL_RECT.w + MASTHEAD_GAP;
+  const x1 = STAMP_LEFT - MASTHEAD_GAP;
+  const cx = (x0 + x1) / 2;
+  const mid = (mastY(lineAt(BAR_RAW.blueTop, rawX(cx))) + mastY(lineAt(BAR_RAW.blueBottom, rawX(cx)))) / 2;
+  return {
+    ...f, cx, cy: mid, boxW: x1 - x0, boxH: f.boxH * MAST_K, fontSize: f.fontSize * MAST_K,
+    strokeScale: MASTHEAD_KEY_SCALE,
+  };
+}
+
+/** Title: under the bar, Bangers, 2 degrees. */
+export const TITLE = Object.freeze({
+  font: 'Bangers', fontSize: 728, rot: 2, capTop: 574,
+  /* Bangers, from the font file: baseline offset 0.351 em below centre
+     (resvg's central, (hhea asc + desc) / 2) and cap height 0.721 em. */
+  baselineEm: 0.351, capEm: 0.721,
+  gap: 50,
+});
+/** Black key line and white outer outline, as fractions of the title's size. */
+export const TITLE_OUTLINE = Object.freeze({ key: 0.13, outer: 0.12 });
+
+export function titleField(f) {
+  const x0 = PANEL_RECT.x + PANEL_RECT.w + TITLE.gap;
+  const x1 = STAMP_LEFT - TITLE.gap;
+  const outline = (TITLE_OUTLINE.key + TITLE_OUTLINE.outer) / 2 * TITLE.fontSize;
+  /* layoutText fits a line to 92% of the box, so the box is the space less
+     the outline, over 0.92. */
+  const boxW = (x1 - x0 - 2 * outline) / 0.92;
+  const cy = TITLE.capTop + (TITLE.capEm - TITLE.baselineEm) * TITLE.fontSize;
+  return {
+    ...f, cx: (x0 + x1) / 2, cy, boxW, boxH: TITLE.fontSize * 1.16 * 1.02,
+    fontSize: TITLE.fontSize, rot: TITLE.rot,
+  };
+}
+
+/** EXCLUSIVE COLLECTORS EDITION's white key line: 23% of the font size, as a key-line scale (SR 0.065 x 2). */
+export const MASTHEAD_KEY_SCALE = 0.23 / (0.065 * 2);
+
+/**
+ * The Classic cover's text fields from cover_fields.json (old-overlay units):
+ * masthead fields through their piece's mapping, the title from TITLE, and
+ * the badge's and caption's fields left for their boxes to place.
+ */
+export function classicFields(fields) {
+  return fields.map((f) => {
+    if (f.id === 'title') return titleField(f);
+    if (f.id === 'masthead') return mastheadWords(f);
+    const piece = FIELD_PIECE[f.id];
+    if (piece) {
+      const dx = piece === 'panel' ? PANEL_DX : STAMP_DX;
+      return { ...f, cx: mastX(f.cx) + dx, cy: mastY(f.cy), boxW: f.boxW * MAST_K, boxH: f.boxH * MAST_K, fontSize: f.fontSize * MAST_K };
+    }
+    if (f.id === 'launch' || f.id === 'price') {
+      return { ...f, badgeRef: true, rel: { x: f.cx - PART_SOURCE.badge.x, y: f.cy - PART_SOURCE.badge.y } };
+    }
+    return { ...f };
+  });
+}
+
+/* ------------------------------------------------- the three movable pieces */
+
+/** The LAUNCH badge at scale 1, and the scales it may take to fit beside a head. */
+export const BADGE = Object.freeze({ w: PART_SOURCE.badge.w, h: PART_SOURCE.badge.h, minScale: 0.75, maxScale: 1 });
+/** The barcode's white box: the old one plus 56 units of white on the left. */
+export const BARCODE = Object.freeze({ w: 441, h: 756 });
+/** The caption box at the size cover_boxes.json draws it. */
+export const CAPTION = Object.freeze({ w: 1843, h: 464 });
+
+/**
+ * Where the three go when there is nothing to place them against (the empty
+ * template, a full picture): the mock-up's Del Boy positions, held inside the
+ * safe margin.
+ */
+export const FURNITURE_DEFAULT = Object.freeze({
+  badge: Object.freeze({ x: SAFE.left, y: 3962, scale: 0.9 }),
+  caption: Object.freeze({ x: SAFE.left, y: SAFE.bottom - CAPTION.h }),
+  barcode: Object.freeze({ x: SAFE.right - BARCODE.w, y: 4900 }),
+});
+
+/** The masthead's furniture as rects nothing movable may overlap: the two panels and the bar's band. */
+export function mastheadObstacles() {
+  const p = barPolygons();
+  const barLow = Math.max(p.bottomAt(SAFE.left), p.bottomAt(SAFE.right));
+  return [
+    { id: 'panel', ...PANEL_RECT },
+    { id: 'stamp', ...STAMP_RECT },
+    { id: 'bar', x: TRIM.left, y: 0, w: TRIM.right - TRIM.left, h: barLow },
+  ];
+}

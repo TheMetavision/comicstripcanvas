@@ -23,6 +23,7 @@ import { wrapInchesFor, DPI } from '../../netlify/functions/_shared/print-geomet
 import {
   faceFor, renderFromScene, readDpi, expectedPixels,
 } from '../../netlify/functions/_shared/print-file.mjs';
+import { PART_FILES } from '../../netlify/functions/_shared/render.mjs';
 
 const ROOT = path.resolve(new URL('../../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 const RUN = path.join(ROOT, 'tools/builder/renderer/run');
@@ -71,6 +72,11 @@ async function prepare({ sceneSvg, recipe, imageFor }) {
     const rel = ASSET_REL[kind][recipe.template];
     const buf = fs.readFileSync(path.join(ASSETS, rel));
     svg = svg.split(`{{${kind}}}`).join(dataUri(buf, rel));
+  }
+  for (const name of new Set([...svg.matchAll(/\{\{PART:([A-Za-z0-9-]{1,32})\}\}/g)].map((m) => m[1]))) {
+    const rel = PART_FILES[name];
+    if (!rel) throw new Error(`Unknown cover part "${name}"`);
+    svg = svg.split(`{{PART:${name}}}`).join(dataUri(fs.readFileSync(path.join(ROOT, 'public', rel)), rel));
   }
   if (svg.includes('{{BACKGROUND}}')) {
     const buf = fs.readFileSync(path.join(ASSETS, 'comic-cover/background.png'));

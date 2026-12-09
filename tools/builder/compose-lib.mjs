@@ -8,6 +8,7 @@
  * Nothing here lays anything out. Layout belongs to the builder page and is
  * taken from it -- see compose.mjs.
  */
+import { barcodeText, cleanB } from '../../src/scripts/barcode128.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { productSlug } from '../../netlify/functions/_shared/slug.mjs';
@@ -367,6 +368,44 @@ export function parseOverrides(row) {
     out[key] = n;
   }
   return out;
+}
+
+/**
+ * The Classic cover's furniture overrides: LaunchX / LaunchY / LaunchScale,
+ * CaptionX / CaptionY, BarcodeX / BarcodeY, in canvas units (the piece's top
+ * left corner). Each piece's X and Y come together or not at all, and
+ * LaunchScale (0.75..1) needs LaunchX and LaunchY with it. Empty cells are no
+ * override.
+ *
+ * @returns {{badge?: {x, y, scale?}, caption?: {x, y}, barcode?: {x, y}}}
+ */
+export function parseFurniture(row) {
+  const num = (col) => {
+    const v = String(row[col] ?? '').trim();
+    if (!v) return null;
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new Error(`${col} "${v}" is not a number`);
+    return n;
+  };
+  const out = {};
+  for (const [piece, px] of [['badge', 'Launch'], ['caption', 'Caption'], ['barcode', 'Barcode']]) {
+    const x = num(`${px}X`), y = num(`${px}Y`);
+    const scale = piece === 'badge' ? num('LaunchScale') : null;
+    if (x === null && y === null && scale === null) continue;
+    if (x === null || y === null) throw new Error(`${px}X and ${px}Y go together (got ${px}X "${row[`${px}X`] ?? ''}", ${px}Y "${row[`${px}Y`] ?? ''}")`);
+    if (scale !== null && !(scale >= 0.75 && scale <= 1)) throw new Error(`LaunchScale ${scale} is outside 0.75..1`);
+    out[piece] = scale !== null ? { x, y, scale } : { x, y };
+  }
+  return out;
+}
+
+/**
+ * What the cover's barcode says: the sheet's Barcode cell, else
+ * CSC-<first 10 letters of the slug>-<issue date as DDMMYY> (barcode128.js).
+ */
+export function barcodeFor(row, slug) {
+  const own = cleanB(String(row.Barcode ?? '').trim());
+  return own || barcodeText(slug, row['Issue date']);
 }
 
 /* ------------------------------------------------------------- bleed */

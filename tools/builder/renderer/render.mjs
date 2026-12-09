@@ -114,6 +114,17 @@ if (svg.includes('{{BACKGROUND}}')) {
   svg = res.svg;
 }
 
+/* The Classic cover's fixed pieces: the same files the deployed renderer
+   fetches (netlify/functions/_shared/render.mjs PART_FILES), off disk. */
+for (const name of new Set([...svg.matchAll(/\{\{PART:([A-Za-z0-9-]{1,32})\}\}/g)].map((m) => m[1]))) {
+  const rel = { panel: 'templates/comic-cover/parts/panel-print.png', stamp: 'templates/comic-cover/parts/stamp-print.png',
+    badge: 'templates/comic-cover/parts/badge-print.png', 'barcode-label': 'templates/comic-cover/parts/barcode-label-print.png',
+    'logo-stamp': 'csc-logo-stamp.png' }[name];
+  const file = rel && path.resolve(HERE, '../../../public/builder', rel);
+  if (!file || !fs.existsSync(file)) { missing.push(`PART:${name}`); svg = svg.split(`{{PART:${name}}}`).join(''); continue; }
+  svg = svg.split(`{{PART:${name}}}`).join(dataUri(file));
+}
+
 for (const kind of ['OVERLAY', 'LOGO']) {
   const token = new RegExp(`\\{\\{${kind}\\}\\}`, 'g');
   if (!token.test(svg)) continue;

@@ -1,0 +1,383 @@
+/**
+ * The Classic cover's layout (December 2026): the fixed pieces, the title,
+ * the art's placement under it, the furniture's placement off the face, and
+ * the barcode -- down to rendering the barcode at the smallest poster and
+ * scanning it back.
+ *
+ *   node tools/builder/cover-layout-tests.mjs
+ *
+ * Needs nothing built: the layout modules are pure, and the rasterising
+ * halves use resvg on the part files in public/ exactly as the print
+ * renderer would. The builder's own use of these modules (the scene it
+ * exports) is checked through the studio hook in compose-tests.mjs section 9c.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { Resvg } from '@resvg/resvg-js';
+
+import {
+  COVER_CANVAS, TRIM, SAFE, SAFE_MARGIN, MAST_K, mastX, mastY, PART_SOURCE, PANEL_RECT, STAMP_RECT, STAMP_LEFT,
+  barPolygons, barMarkup, BAR_SPAN, LOGO_RECT, LOGO_ASPECT, LOGO_MARGIN, TITLE, TITLE_OUTLINE, titleField,
+  classicFields, MASTHEAD_KEY_SCALE, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
+} from '../../src/scripts/cover-layout.js';
+import {
+  placeArt, placeFurniture, planCover, faceZone, faceZonesOnCanvas, realFaces, gridOf, estimateFace,
+  FACE_SPAN, FACE_GAP, FACE_MARGIN, STEP, GAP,
+} from '../../src/scripts/cover-furniture.js';
+import {
+  encodeB, symbolsB, decodeScanline, barcodeMarkup, barcodeText, ddmmyy, cleanB, QUIET, PATTERNS,
+} from '../../src/scripts/barcode128.js';
+import { geom, faceBox, WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
+import { readFamilies, PART_FILES, FONT_FILES } from '../../netlify/functions/_shared/render.mjs';
+
+const REPO = path.resolve(new URL('../../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const require = createRequire(path.join(REPO, 'package.json'));
+const sharp = require('sharp');
+const COVER_FIELDS = JSON.parse(fs.readFileSync(path.join(REPO, 'src/data/builder/cover_fields.json'), 'utf8'));
+const METRICS = JSON.parse(fs.readFileSync(path.join(REPO, 'src/data/builder/metrics.json'), 'utf8'));
+
+let pass = 0, fail = 0;
+const say = console.log.bind(console);
+const ok = (c, l, e = '') => {
+  if (c) { pass++; say(`  PASS  ${l}${e !== '' ? ' — ' + e : ''}`); }
+  else { fail++; say(`  FAIL  ${l}${e !== '' ? ' — ' + e : ''}`); }
+};
+const near = (a, b, tol) => Math.abs(a - b) <= tol;
+const r1 = (v) => Math.round(v * 10) / 10;
+const pub = (rel) => path.join(REPO, 'public', rel);
+const uri = (file) => `data:image/png;base64,${fs.readFileSync(file).toString('base64')}`;
+const FONTS = ['Chewy-Regular.ttf', 'Bangers-Regular.ttf'].map((f) => pub(`builder/fonts/${f}`));
+const overlaps = (a, b, gap = 0) => a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+const inside = (r, s) => r.x >= s.left - 0.5 && r.y >= s.top - 0.5 && r.x + r.w <= s.right + 0.5 && r.y + r.h <= s.bottom + 0.5;
+async function render(svg, width) {
+  const png = new Resvg(svg, { fitTo: { mode: 'width', value: width }, font: { fontFiles: FONTS, loadSystemFonts: false, defaultFontFamily: 'Chewy' }, background: '#FFFFFF' }).render();
+  return sharp(png.asPng()).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+}
+
+/* ───────────────────────────────────────────── 1. masthead */
+say('\n1. masthead: scaled 1.278, the bar edge to edge, the panels inside the trim');
+{
+  ok(TRIM.left === 167 && TRIM.right === 4033 && TRIM.top === 0 && TRIM.bottom === 5800,
+    'the trim is the printed page of every portrait size: x 167..4033', JSON.stringify(TRIM));
+  ok(MAST_K === 1.278 && mastX(508) === 42 && mastY(455) === 84, 'the masthead block maps raw (508, 455) to (42, 84) at 1.278');
+  ok(near(mastX(3710), 4134, 1) && near(mastY(1600), 1547, 8), 'and raw (3710, 1600) to about (4134, 1554)', `${r1(mastX(3710))}, ${r1(mastY(1600))}`);
+  ok(near(PANEL_RECT.x, SAFE.left, 0.01) && PANEL_RECT.x - TRIM.left >= SAFE_MARGIN - 0.01,
+    'the 92 panel\'s left border is 100 inside the trim', r1(PANEL_RECT.x));
+  const stampRight = STAMP_LEFT + (PART_SOURCE.stamp.visibleRight - PART_SOURCE.stamp.visibleLeft) * MAST_K;
+  ok(near(stampRight, SAFE.right, 0.01) && TRIM.right - stampRight >= SAFE_MARGIN - 0.01,
+    'the stamp\'s right edge (shadow included) is 100 inside the trim', r1(stampRight));
+  ok(near(PANEL_RECT.w, PART_SOURCE.panel.w * MAST_K, 0.01) && near(STAMP_RECT.h, PART_SOURCE.stamp.h * MAST_K, 0.01),
+    'both panels keep the masthead\'s 1.278 scale');
+  ok(near(PANEL_RECT.y, mastY(PART_SOURCE.panel.y), 0.01) && near(STAMP_RECT.y, mastY(PART_SOURCE.stamp.y), 0.01),
+    'and its height: they only slide sideways');
+
+  /* The bar: past the widest wrap any size can have, on both sides. */
+  let widest = 0;
+  for (const z of builderSizes('portrait')) {
+    const g = geom(COVER_CANVAS, { w: z.w, h: z.h }, 'fill', WRAP.gallery);
+    const b = faceBox(COVER_CANVAS, g);
+    widest = Math.max(widest, b.left + g.dx, COVER_CANVAS.width + g.dx);
+  }
+  const g16 = builderSizes('portrait').map((z) => geom(COVER_CANVAS, { w: z.w, h: z.h }, 'fill', WRAP.gallery));
+  const reach = Math.max(...g16.map((g) => g.dx));
+  ok(BAR_SPAN.from <= -reach && BAR_SPAN.to >= COVER_CANVAS.width + reach,
+    'the bar runs past the widest gallery wrap on both sides', `bar ${BAR_SPAN.from}..${BAR_SPAN.to}, wrap reaches ${r1(-reach)}..${r1(COVER_CANVAS.width + reach)}`);
+  const bar = barPolygons();
+  const xs = bar.blue.map(([x]) => x);
+  ok(Math.min(...xs) === BAR_SPAN.from && Math.max(...xs) === BAR_SPAN.to, 'the blue is one band across that whole span');
+  const slope = (bar.bottomAt(4033) - bar.bottomAt(167)) / (4033 - 167);
+  ok(near(Math.atan(slope) * 180 / Math.PI, Math.atan(-0.07157) * 180 / Math.PI, 0.01), 'at the overlay\'s own angle', `${r1(Math.atan(slope) * 180 / Math.PI)} deg`);
+  ok(/data-role="masthead-bar"/.test(barMarkup()) && (barMarkup().match(/<path/g) || []).length === 3, 'drawn as vector: blue, its black lower edge, the top line');
+
+  /* Rendered: no burst between the bar and either trim. Draw the bar over
+     magenta and look along the band's middle at both trims and beyond. */
+  const W = 4200 + 2 * 1700, svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1700 0 ${W} 1600" width="${W / 4}" height="400">`
+    + `<rect x="-1700" width="${W}" height="1600" fill="#FF00FF"/>${barMarkup()}</svg>`;
+  const { data, info } = await render(svg, W / 4);
+  const at = (x, y) => { const i = (Math.round(y / 4) * info.width + Math.round((x + 1700) / 4)) * 3; return [data[i], data[i + 1], data[i + 2]]; };
+  const magentaOnBand = [-1600, 0, 167, 2100, 4033, 4200, 5800].filter((x) => {
+    const mid = (bar.blue[0][1] + (bar.blue[1][1] - bar.blue[0][1]) * (x - BAR_SPAN.from) / (BAR_SPAN.to - BAR_SPAN.from)
+      + bar.bottomAt(x)) / 2;
+    const [r, g, b] = at(x, mid - 30);
+    return r > 200 && g < 80 && b > 200;
+  });
+  ok(magentaOnBand.length === 0, 'rendered: the bar is blue from beyond one wrap to beyond the other', magentaOnBand.join(', ') || 'blue everywhere');
+}
+
+/* ───────────────────────────────────────────── 2. masthead words and key line */
+say('\n2. EXCLUSIVE COLLECTORS EDITION: scaled, on the bar, a 23% white key line');
+{
+  const F = classicFields(COVER_FIELDS);
+  const m = F.find((f) => f.id === 'masthead'), raw = COVER_FIELDS.find((f) => f.id === 'masthead');
+  ok(near(m.fontSize, raw.fontSize * MAST_K, 0.01), 'its size scales with the masthead', `${r1(raw.fontSize)} → ${r1(m.fontSize)}`);
+  const keyLine = m.fontSize * 0.065 * 2 * m.strokeScale;
+  ok(near(keyLine / m.fontSize, 0.23, 0.001), 'the key line is 23% of the font size', `${r1(keyLine)} units at ${r1(m.fontSize)}`);
+  ok(near(keyLine, 46.8, 1.5), 'about 41-47 units', r1(keyLine));
+  ok(m.cx - m.boxW / 2 >= PANEL_RECT.x + PANEL_RECT.w && m.cx + m.boxW / 2 <= STAMP_LEFT, 'its box is between the 92 panel and the stamp');
+  const bar = barPolygons();
+  ok(m.cy > bar.blue[0][1] - 400 && m.cy < bar.bottomAt(m.cx), 'centred on the bar', r1(m.cy));
+  for (const id of ['page-count', 'issue-number', 'issue-date']) {
+    const f = F.find((x) => x.id === id), r = COVER_FIELDS.find((x) => x.id === id);
+    const dx = f.cx - mastX(r.cx);
+    ok(near(f.fontSize, r.fontSize * MAST_K, 0.01) && near(f.cy, mastY(r.cy), 0.01) && near(dx, PANEL_RECT.x - mastX(PART_SOURCE.panel.x), 0.01),
+      `${id} rides the 92 panel (scaled, slid with it)`, `${r1(f.cx)}, ${r1(f.cy)}`);
+  }
+  const pub2 = F.find((x) => x.id === 'publisher');
+  ok(pub2.cx > STAMP_RECT.x && pub2.cx < STAMP_RECT.x + STAMP_RECT.w && pub2.cy > LOGO_RECT.y + LOGO_RECT.h,
+    'PUBLISHING COMPANY stays in the stamp, under the logo', `${r1(pub2.cx)}, ${r1(pub2.cy)}`);
+}
+
+/* ───────────────────────────────────────────── 3. the logo in the stamp */
+say('\n3. the CSC logo inside the stamp\'s white box');
+{
+  ok(near(LOGO_RECT.w / LOGO_RECT.h, LOGO_ASPECT, 1e-9), 'the logo box is 66:51', `${r1(LOGO_RECT.w)} x ${r1(LOGO_RECT.h)}`);
+  const meta = await sharp(pub('builder/csc-logo-stamp.png')).metadata();
+  ok(meta.width >= 600, 'the shipped crop is at least 600 px wide', `${meta.width} x ${meta.height}`);
+  ok(Math.abs(meta.width / meta.height - LOGO_ASPECT) < 0.003, 'and 66:51', r1(meta.width / meta.height * 51));
+  ok(fs.existsSync(path.join(REPO, 'tools/builder/templates/csc-logo-stamp.png')), 'with a copy in tools/builder/templates');
+  ok(PART_FILES['logo-stamp'] === '/builder/csc-logo-stamp.png', 'the renderer resolves {{PART:logo-stamp}} to it and only it');
+  /* Rendered: the stamp with its logo. The logo's black tile fills its box;
+     the white window shows round it, LOGO_MARGIN wide. */
+  const pad = 40, vb = `${STAMP_RECT.x - pad} ${STAMP_RECT.y - pad} ${STAMP_RECT.w + 2 * pad} ${STAMP_RECT.h + 2 * pad}`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}" width="${STAMP_RECT.w + 2 * pad}" height="${STAMP_RECT.h + 2 * pad}">`
+    + `<image href="${uri(pub(PART_FILES.stamp))}" x="${STAMP_RECT.x}" y="${STAMP_RECT.y}" width="${STAMP_RECT.w}" height="${STAMP_RECT.h}" preserveAspectRatio="none"/>`
+    + `<image href="${uri(pub(PART_FILES['logo-stamp']))}" x="${LOGO_RECT.x}" y="${LOGO_RECT.y}" width="${LOGO_RECT.w}" height="${LOGO_RECT.h}" preserveAspectRatio="none"/></svg>`;
+  const { data, info } = await render(svg, STAMP_RECT.w + 2 * pad);
+  const px = (x, y) => { const i = (Math.round(y - STAMP_RECT.y + pad) * info.width + Math.round(x - STAMP_RECT.x + pad)) * 3; return data[i] + data[i + 1] + data[i + 2]; };
+  const L = LOGO_RECT;
+  const cornersDark = [[L.x + 6, L.y + 6], [L.x + L.w - 6, L.y + 6], [L.x + 6, L.y + L.h - 6], [L.x + L.w - 6, L.y + L.h - 6]].every(([x, y]) => px(x, y) < 120);
+  ok(cornersDark, 'rendered: the logo\'s black tile fills its box to the corners');
+  const ringWhite = [[L.x - LOGO_MARGIN / 2, L.y + L.h / 2], [L.x + L.w + LOGO_MARGIN / 2, L.y + L.h / 2], [L.x + L.w / 2, L.y - LOGO_MARGIN / 2], [L.x + L.w / 2, L.y + L.h + LOGO_MARGIN / 2]]
+    .every(([x, y]) => px(x, y) > 700);
+  ok(ringWhite, 'and the stamp\'s white window shows all round it (the 20-unit margin)');
+}
+
+/* ───────────────────────────────────────────── 4. the title */
+say('\n4. the title: Bangers, under the bar, 2 degrees, cap tops at y 574');
+{
+  ok(TITLE.font === 'Bangers' && TITLE.fontSize === 728 && TITLE.rot === 2, 'Bangers at 728, rotated 2 degrees');
+  ok(FONT_FILES.includes('Bangers-Regular.ttf'), 'the renderer loads the Bangers file');
+  const fam = readFamilies(fs.readFileSync(pub('builder/fonts/Bangers-Regular.ttf')));
+  ok(fam.includes('Bangers'), 'whose family name is "Bangers" (what the scene asks for)', fam.join(', '));
+  ok(fs.existsSync(pub('builder/fonts/Bangers-OFL.txt')) && fs.existsSync(path.join(REPO, 'tools/builder/templates/_fonts/Bangers-Regular.ttf')),
+    'its OFL licence is beside it, and the font is in tools/builder/templates/_fonts');
+  ok(METRICS.Bangers && METRICS.Bangers.baseline === TITLE.baselineEm, 'metrics.json carries Bangers, baseline as the layout assumes', METRICS.Bangers && METRICS.Bangers.baseline);
+  const t = titleField(COVER_FIELDS.find((f) => f.id === 'title'));
+  ok(near(t.cx, 2190, 15), 'its box is centred about x 2190, between the 92 panel and the stamp', r1(t.cx));
+  const outline = (TITLE_OUTLINE.key + TITLE_OUTLINE.outer) / 2 * t.fontSize;
+  ok(t.cx - t.boxW * 0.46 - outline >= PANEL_RECT.x + PANEL_RECT.w && t.cx + t.boxW * 0.46 + outline <= STAMP_LEFT,
+    'a line fitted to it (92% of the box, outline included) cannot reach either panel');
+  const bar = barPolygons();
+  /* Rendered: KA-POW! as the builder lays it out (baseline at cy + baselineEm),
+     with the key line and the white outline, rotated. */
+  const base = t.cy + TITLE.baselineEm * t.fontSize;
+  const text = (stroke, w) => `<text x="${t.cx}" y="${base}" text-anchor="middle" font-family="Bangers" font-size="${t.fontSize}" fill="#FFD400" stroke="${stroke}" stroke-width="${w}" paint-order="stroke" stroke-linejoin="round" transform="rotate(${-t.rot} ${t.cx} ${t.cy})">KA-POW!</text>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4200 1600" width="1050" height="400"><rect width="4200" height="1600" fill="#FF00FF"/>`
+    + text('#FFFFFF', t.fontSize * (TITLE_OUTLINE.key + TITLE_OUTLINE.outer)) + text('#000000', t.fontSize * 0.13) + '</svg>';
+  const { data, info } = await render(svg, 1050);
+  const isInk = (x, y) => { const i = (y * info.width + x) * 3; return !(data[i] > 200 && data[i + 1] < 80 && data[i + 2] > 200); };
+  let top = Infinity, bottom = -1, left = Infinity, right = -1;
+  for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) if (isInk(x, y)) { top = Math.min(top, y); bottom = Math.max(bottom, y); left = Math.min(left, x); right = Math.max(right, x); }
+  /* The yellow's own top at the centre column is the cap top. */
+  const cx = Math.round(t.cx / 4);
+  let capTop = -1;
+  for (let y = 0; y < info.height; y++) { const i = (y * info.width + cx) * 3; if (data[i] > 200 && data[i + 1] > 170 && data[i + 2] < 90) { capTop = y * 4; break; } }
+  ok(capTop > 0 && near(capTop, TITLE.capTop, 40), 'rendered: the glyph tops sit at about y 574', `y ${capTop} at x ${Math.round(t.cx)}`);
+  ok(top * 4 > Math.min(bar.bottomAt(left * 4), bar.bottomAt(right * 4)) - 120, 'directly under the bar', `ink top ${top * 4}`);
+  ok(left * 4 >= PANEL_RECT.x + PANEL_RECT.w - 4 && right * 4 <= STAMP_LEFT + 4, 'clear of the 92 panel and the stamp', `ink ${left * 4}..${right * 4}`);
+  /* Which way it leans: rising to the right, as 15.67 did. */
+  const colTop = (x) => { for (let y = 0; y < info.height; y++) if (isInk(x, y)) return y; return -1; };
+  ok(colTop(left + 20) > colTop(right - 20), 'rising to the right', `left ${colTop(left + 20) * 4}, right ${colTop(right - 20) * 4}`);
+}
+
+/* ───────────────────────────────────────────── 5. the art under the title */
+say('\n5. the art: at least full width, the face below the title, the head tucked under it');
+const TITLE_POLY = (() => {
+  const t = titleField(COVER_FIELDS.find((f) => f.id === 'title'));
+  const halfW = 2177 / 2 + 91, top = TITLE.capTop - 91, bot = t.cy + TITLE.baselineEm * 728 + 91;
+  const a = -2 * Math.PI / 180;
+  const rot = (x, y) => ({ x: t.cx + (x - t.cx) * Math.cos(a) - (y - t.cy) * Math.sin(a), y: t.cy + (x - t.cx) * Math.sin(a) + (y - t.cy) * Math.cos(a) });
+  return [rot(t.cx - halfW, top), rot(t.cx + halfW, top), rot(t.cx + halfW, bot), rot(t.cx - halfW, bot)];
+})();
+const tb = (x0, x1) => {
+  const a = TITLE_POLY[3], b = TITLE_POLY[2], yAt = (x) => a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x);
+  const lo = Math.max(x0, a.x), hi = Math.min(x1, b.x);
+  return hi < lo ? 0 : Math.max(yAt(lo), yAt(hi));
+};
+const bar = barPolygons();
+const hiddenBelow = (x0, x1) => { let lim = Infinity; for (let x = x0; x <= x1; x += 20) { const a = TITLE_POLY[3], b = TITLE_POLY[2]; const t = x >= a.x && x <= b.x ? a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x) : -Infinity; lim = Math.min(lim, Math.max(bar.bottomAt(x), t)); } return lim; };
+const artArgs = (o) => ({ titleBottom: tb(0, 4200), titleBottomOver: tb, hiddenBelow, ...o });
+const eyesTop = (r, f, natW) => r.y + faceZone(f).y0 * (r.w / natW);
+{
+  /* A head and shoulders filling a portrait photo, the face wide in it (like Del Boy). */
+  const big = { natW: 3000, natH: 4500, bounds: { x0: 150, y0: 40, x1: 2850, y1: 4499, headCx: 1500 },
+    faces: [{ x: 600, y: 1100, w: 1880, h: 2400, landmarks: { rightEye: [1100, 2000], leftEye: [1950, 2000], mouthRight: [1200, 3000], mouthLeft: [1850, 3000] } }],
+    cut: { bottom: true, left: false, right: false, top: false } };
+  const a = placeArt(artArgs(big));
+  ok(a.ok && near(a.w, 4200, 0.5) && near(a.x, 0, 0.5), 'a face already wide in its photo stays at full width, centred', `w ${r1(a.w)}, x ${r1(a.x)}`);
+  const titleBottomOverFace = tb(a.x + big.faces[0].x * a.w / 3000, a.x + (big.faces[0].x + big.faces[0].w) * a.w / 3000);
+  ok(eyesTop(a, big.faces[0], 3000) >= titleBottomOverFace + FACE_GAP - 0.5, 'the face (eyes to chin) is entirely below the title\'s bottom edge',
+    `eyes from y ${r1(eyesTop(a, big.faces[0], 3000))}, title bottom ${r1(titleBottomOverFace)}`);
+  const headTop = a.y + big.bounds.y0 * a.w / 3000;
+  ok(headTop < tb(0, 4200) && headTop > TITLE_POLY[0].y, 'the top of the head tucks under the title (no gap above it)', `head top y ${r1(headTop)}`);
+  ok(a.y + a.h >= 5800, 'the cut bottom runs past the trim', r1(a.y + a.h));
+
+  /* A pet small in its photo: scaled past full width until the face spans 62%. */
+  const small = { natW: 3000, natH: 4500, bounds: { x0: 400, y0: 900, x1: 2600, y1: 4499, headCx: 1500 },
+    faces: [{ x: 800, y: 1500, w: 1400, h: 1700 }], cut: { bottom: true, left: false, right: false, top: false } };
+  const s = placeArt(artArgs(small));
+  ok(s.ok && s.w > 4200 && near(1400 * s.w / 3000 / 4200, FACE_SPAN.one, 0.01), 'a small subject is scaled past full width (its face spans 62%)', `${r1(s.w / 4200)}x`);
+  ok(near(s.x, (4200 - s.w) / 2, 0.5) && s.x <= 0 && s.x + s.w >= 4200, 'and centred, still covering the cover side to side', `x ${r1(s.x)}`);
+  ok(eyesTop(s, small.faces[0], 3000) >= tb(0, 4200) + FACE_GAP - 60, 'its face below the title too');
+
+  /* A couple: two faces span 70%. */
+  const two = { natW: 4000, natH: 4500, bounds: { x0: 200, y0: 500, x1: 3800, y1: 4499, headCx: 2000 },
+    faces: [{ x: 900, y: 1300, w: 800, h: 1000 }, { x: 2200, y: 1100, w: 850, h: 1050 }], cut: { bottom: true, left: true, right: true, top: false } };
+  const c = placeArt(artArgs(two));
+  ok(c.ok && c.faces === 2 && near((3050 - 900) * c.w / 4000 / 4200, FACE_SPAN.many, 0.01), 'two faces are placed together and span 70%', `${r1(c.w / 4200)}x`);
+  ok(realFaces([{ x: 0, y: 0, w: 1000, h: 1000 }, { x: 100, y: 100, w: 300, h: 300 }, { x: 2000, y: 0, w: 100, h: 100 }]).length === 1,
+    'a face inside another, or a tiny one, is not a second face');
+
+  /* A photo cut across the top: hidden behind the title, never loose in the burst. */
+  const topCut = { ...big, cut: { bottom: true, left: false, right: false, top: true, topSpan: [1200, 1800] }, bounds: { ...big.bounds, y0: 0 } };
+  const t = placeArt(artArgs(topCut));
+  ok(t.ok && t.y <= hiddenBelow(t.x + 1200 * t.w / 3000, t.x + 1800 * t.w / 3000) + 0.5, 'a top cut by the photo is lifted behind the title', `top y ${r1(t.y)}`);
+  const lowFace = { ...topCut, faces: [{ x: 600, y: 0, w: 1880, h: 2400, landmarks: { rightEye: [1100, 120], leftEye: [1950, 120] } }] };
+  const lf = placeArt(artArgs(lowFace));
+  ok(!lf.ok && /eyes/.test(lf.reason), 'and when hiding it would hide the eyes, NEEDS PLACEMENT with the reason', lf.reason);
+
+  /* A short subject whose bottom would end on the cover is made bigger until it bleeds, or refused. */
+  const short = { natW: 3000, natH: 2000, bounds: { x0: 100, y0: 100, x1: 2900, y1: 1999, headCx: 1500 },
+    faces: [{ x: 900, y: 300, w: 1200, h: 1300 }], cut: { bottom: true, left: false, right: false, top: false } };
+  const sh = placeArt(artArgs(short));
+  ok(!sh.ok && /above the trim/.test(sh.reason), 'a cut bottom that cannot reach the trim: NEEDS PLACEMENT, saying so', sh.reason);
+}
+
+/* ───────────────────────────────────────────── 6. the furniture */
+say('\n6. the badge, caption and barcode: off the face, inside the margin, apart; overrides win');
+{
+  const cell = STEP, cols = Math.ceil(4200 / cell), rows = Math.ceil(5800 / cell);
+  /* A body: shoulders across the lower cover, a head in the middle. */
+  const subject = (cx, headW, headTop, shoulderY) => {
+    const d = new Uint8Array(cols * rows);
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const X = (x + 0.5) * cell, Y = (y + 0.5) * cell;
+        const head = ((X - cx) / (headW / 2)) ** 2 + ((Y - (headTop + headW * 0.65)) / (headW * 0.65)) ** 2 <= 1;
+        const body = Y >= shoulderY && Math.abs(X - cx) <= 1500 + (Y - shoulderY) * 0.6;
+        if (head || body) d[y * cols + x] = 255;
+      }
+    }
+    return gridOf(d, cell);
+  };
+  const image = { x: 0, y: 900, w: 4200, h: 6000 };
+  const face = { x: 1300, y: 1600, w: 1600, h: 2000, landmarks: { rightEye: [1700, 2300], leftEye: [2500, 2300], mouthRight: [1800, 3100], mouthLeft: [2400, 3100] } };
+  const faceImg = { ...face, y: face.y - image.y, landmarks: Object.fromEntries(Object.entries(face.landmarks).map(([k, [x, y]]) => [k, [x, y - image.y]])) };
+  const zones = faceZonesOnCanvas([faceImg], image, 4200);
+  const grid = subject(2100, 1700, 1100, 3900);
+  const F = placeFurniture({ grid, zones, titlePoly: TITLE_POLY });
+  const rect = (id) => {
+    const p = F[id], k = p.scale || 1;
+    const d = id === 'badge' ? BADGE : id === 'barcode' ? BARCODE : CAPTION;
+    return { id, x: p.x, y: p.y, w: d.w * k, h: d.h * k };
+  };
+  const all = ['badge', 'caption', 'barcode'].map(rect);
+  ok(F.needsPlacement.length === 0, 'all three placed', JSON.stringify(all.map((r) => [r.id, Math.round(r.x), Math.round(r.y)])));
+  const hard = zones[0].hard[0];
+  ok(near(hard.x, face.x - FACE_MARGIN, 0.5) && near(hard.y, face.y + (2300 - face.y) - 0.04 * face.h - FACE_MARGIN, 0.5),
+    'the face box is eyes to chin plus 3% of the cover\'s width', `${r1(hard.x)},${r1(hard.y)} ${r1(hard.w)}x${r1(hard.h)}`);
+  ok(all.every((r) => !overlaps(r, hard)), 'none over the face box');
+  ok(all.every((r) => inside(r, SAFE)), 'all at least 100 inside the trim');
+  ok(!overlaps(all[0], all[1], GAP - 0.01) && !overlaps(all[0], all[2], GAP - 0.01) && !overlaps(all[1], all[2], GAP - 0.01), 'none overlapping another');
+  const tr = (() => { const xs = TITLE_POLY.map((p) => p.x), ys = TITLE_POLY.map((p) => p.y); return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }; })();
+  ok(all.every((r) => !overlaps(r, tr) && mastheadObstacles().every((o) => !overlaps(r, o))), 'none over the title or the masthead');
+  ok(all[1].y + all[1].h >= SAFE.bottom - STEP && all[1].x < 4200 / 2 - all[1].w / 2, 'the caption runs along the bottom, leaning left', `${Math.round(all[1].x)}, ${Math.round(all[1].y)}`);
+  ok(all[2].x + all[2].w >= SAFE.right - STEP, 'the barcode is on the right', `${Math.round(all[2].x)}, ${Math.round(all[2].y)}`);
+  ok(all[0].x + all[0].w <= 4200 * 0.45 + 1 && F.badge.scale >= BADGE.minScale && F.badge.scale <= BADGE.maxScale
+    && all[0].y >= tr.y + tr.h && all[0].y + all[0].h <= all[1].y, 'the badge is on the left, between the title and the caption, at 0.75-1.0',
+  `${Math.round(all[0].x)}, ${Math.round(all[0].y)} @${F.badge.scale}`);
+
+  /* The cost is cut-out covered, heads heavily: the same spot costs more over the head than over burst. */
+  const onHead = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { badge: { x: 1000, y: 1250, scale: 0.75 } } });
+  const onBurst = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { badge: { x: 267, y: 1250, scale: 0.75 } } });
+  ok(onHead.badge.cover > 5 * onBurst.badge.cover, 'covering the head costs far more than covering burst', `${onHead.badge.cover} vs ${onBurst.badge.cover}`);
+
+  /* Overrides win, exactly, even where they are poor. */
+  const O = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { badge: { x: 300, y: 4000, scale: 0.8 }, caption: { x: 400, y: 5150 }, barcode: { x: 3400, y: 4700 } } });
+  ok(O.badge.x === 300 && O.badge.y === 4000 && O.badge.scale === 0.8 && O.caption.x === 400 && O.caption.y === 5150 && O.barcode.x === 3400 && O.barcode.y === 4700,
+    'overrides are used exactly as given');
+  const bad = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { barcode: { x: 2000, y: 2500 } } });
+  ok(bad.barcode.x === 2000 && bad.warnings.some((w) => /barcode override is over the face/.test(w)), 'an override over the face still wins, with a warning', bad.warnings.join('; '));
+  /* A piece somebody dragged stays put, and the others keep clear of it. */
+  const K = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, keep: { caption: { x: 1200, y: 5200 } } });
+  const kc = { x: 1200, y: 5200, w: CAPTION.w, h: CAPTION.h };
+  ok(K.caption.kept && K.caption.x === 1200, 'a dragged piece is left where it is');
+  ok(!overlaps(rect.call(null, 'badge') && { x: K.badge.x, y: K.badge.y, w: BADGE.w * K.badge.scale, h: BADGE.h * K.badge.scale }, kc, GAP - 0.01)
+    && !overlaps({ x: K.barcode.x, y: K.barcode.y, w: BARCODE.w, h: BARCODE.h }, kc, GAP - 0.01), 'and the others keep clear of it');
+
+  /* A face that fills the cover leaves nowhere: NEEDS PLACEMENT, naming the piece. */
+  const huge = [{ hard: [{ x: 0, y: 1200, w: 4200, h: 4600 }], soft: { x: 0, y: 1200, w: 4200, h: 4600 } }];
+  const N = placeFurniture({ grid, zones: huge, titlePoly: TITLE_POLY });
+  ok(N.needsPlacement.includes('caption') && N.needsPlacement.includes('barcode') && N.reasons.caption,
+    'with nowhere off the face: NEEDS PLACEMENT for each piece, with the reason', `${N.needsPlacement.join(', ')}: ${N.reasons.caption}`);
+  ok(N.caption.fallback && N.caption.x === FURNITURE_DEFAULT.caption.x, 'and the piece is drawn at its default meanwhile');
+
+  /* Art and furniture together: the art is lifted only when the furniture needs it. */
+  const plan = planCover({
+    art: artArgs({ natW: 3000, natH: 4500, bounds: { x0: 150, y0: 40, x1: 2850, y1: 4499, headCx: 1500 },
+      faces: [{ x: 600, y: 1100, w: 1880, h: 2400 }], cut: { bottom: true, left: false, right: false, top: false } }),
+    gridFor: () => grid, titlePoly: TITLE_POLY,
+  });
+  ok(plan.art.ok && plan.furniture.needsPlacement.length === 0, 'planCover: art and furniture both placed', plan.adjusted ? JSON.stringify(plan.adjusted) : 'no adjustment needed');
+  /* The customer builder has no detector: the face is estimated from the cut-out's shape. */
+  const est = estimateFace({ data: subject(2100, 1700, 1100, 3900).data, cols, rows });
+  ok(est && near((est.x + est.w / 2) * cell, 2100, 150) && est.y * cell > 1100 && est.y * cell < 2400, 'the face estimate from alpha alone finds the head', `${Math.round(est.x * cell)}, ${Math.round(est.y * cell)}`);
+}
+
+/* ───────────────────────────────────────────── 7. the barcode */
+say('\n7. the barcode: Code 128 set B, unique per cover, scans at the smallest poster');
+{
+  ok(barcodeText('del-boy', '8 SEP 1981') === 'CSC-DELBOY-080981', 'del-boy, 8 SEP 1981 → CSC-DELBOY-080981');
+  ok(barcodeText('anthony-joshua', '15 OCT 1989') === 'CSC-ANTHONYJOS-151089', 'the first 10 letters of the slug, no hyphens', barcodeText('anthony-joshua', '15 OCT 1989'));
+  ok(ddmmyy('SEP 1981') === '010981' && ddmmyy('1981-09-08') === '080981' && ddmmyy('08/09/1981') === '080981' && ddmmyy('') === '',
+    'issue dates in the forms the sheets use; a missing day is the 1st');
+  ok(barcodeText('baby', '') === 'CSC-BABY', 'no date: the date part is left out');
+  ok(cleanB('Café №5') === 'Caf 5', 'anything set B cannot carry is dropped');
+  /* The check digit worked by hand: START B 104 + P 48x1 + J 42x2 + J 42x3 + 1 17x4 + 2 18x5 + 3 19x6
+     + C 35x7 = 879, and 879 mod 103 = 55. */
+  ok(symbolsB('PJJ123C').slice(-2)[0] === 55, 'the check digit agrees with one worked by hand (PJJ123C → 55)');
+  const runs = encodeB('CSC-DELBOY-080981');
+  ok(runs.reduce((a, b) => a + b, 0) === (17 + 3) * 11 + 2, 'start + 17 characters + check + stop = 222 modules', runs.reduce((a, b) => a + b, 0));
+  ok(PATTERNS.length === 107 && PATTERNS.slice(0, 106).every((p) => [...p].reduce((a, b) => a + Number(b), 0) === 11), 'every symbol is 11 modules');
+  /* Round trip on ideal widths. */
+  const toLine = (rs, px) => { const v = []; for (let i = 0; i < QUIET * px; i++) v.push(255); rs.forEach((n, i) => { for (let k = 0; k < n * px; k++) v.push(i % 2 ? 255 : 0); }); for (let i = 0; i < QUIET * px; i++) v.push(255); return v; };
+  ok(decodeScanline(toLine(runs, 3)) === 'CSC-DELBOY-080981', 'encode → decode round trip');
+  const tampered = toLine(runs, 3); for (let i = 120; i < 124; i++) tampered[i] = 255 - tampered[i];
+  let refused = false; try { decodeScanline(tampered); } catch { refused = true; }
+  ok(refused, 'a damaged scan is refused (bad pattern or check digit), never misread');
+
+  /* Rendered: the barcode box at the SMALLEST poster -- 8 x 12 in at 300 dpi,
+     the cover's printed width 3866 units over 2400 px -- then scanned along
+     the bars. */
+  const layout = { label: { x: 64, y: 85.5, w: 48, h: 585 }, caption: { x: 150, size: 36, family: 'Chewy' }, bars: { x: 186, y: 24, w: 231, h: BARCODE.h - 48 } };
+  for (const text of ['CSC-DELBOY-080981', 'CSC-ANTHONYJOS-151089', barcodeText('wedding-couple', '14 FEB 2026')]) {
+    const { markup, module } = barcodeMarkup({ text, w: BARCODE.w, h: BARCODE.h, bars: layout.bars, caption: layout.caption, labelHref: null, label: null });
+    const pxPerUnit = 2400 / (TRIM.right - TRIM.left);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${BARCODE.w} ${BARCODE.h}" width="${BARCODE.w}" height="${BARCODE.h}">${markup}</svg>`;
+    const { data, info } = await render(svg, Math.round(BARCODE.w * pxPerUnit));
+    /* A scan down the middle of the bars, read bottom to top. */
+    const x = Math.round((layout.bars.x + layout.bars.w / 2) * pxPerUnit);
+    const line = []; for (let y = info.height - 1; y >= 0; y--) line.push(data[(y * info.width + x) * 3]);
+    let got = null, err = null; try { got = decodeScanline(line); } catch (e) { err = e.message; }
+    ok(got === text, `rendered at 8 x 12 in / 300 dpi and scanned: "${text}"`, got === text ? `module ${r1(module)} units = ${r1(module * pxPerUnit * 100) / 100} px` : err || got);
+  }
+  const { markup } = barcodeMarkup({ text: 'CSC-DELBOY-080981', w: BARCODE.w, h: BARCODE.h, bars: layout.bars, caption: layout.caption, labelHref: '{{PART:barcode-label}}', label: layout.label });
+  ok(/data-role="barcode-bars"/.test(markup) && /<text[^>]*data-role="barcode-text"[^>]*>CSC-DELBOY-080981</.test(markup) && /\{\{PART:barcode-label\}\}/.test(markup),
+    'the box carries vector bars, the text printed beside them and the DIRECT EDITION label');
+  ok(!/EAN|UPC/i.test(markup), 'no EAN or UPC anywhere');
+}
+
+say(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

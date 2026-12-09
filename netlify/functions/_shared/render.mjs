@@ -30,6 +30,7 @@ import { BORDER_MASKS, replaceBackgroundWithBorder } from '../../../src/scripts/
  *   {{OVERLAY}}         template line art and furniture
  *   {{BACKGROUND}}      template background artwork
  *   {{LOGO}}            publisher logo
+ *   {{PART:name}}       a fixed piece of the Classic cover (PART_FILES)
  */
 
 /* Re-exported so callers that import these from here keep working; they are
@@ -46,7 +47,17 @@ export const ASSET_PATH = {
   BACKGROUND: (t) => (t === 'cover' ? `/builder/templates/${TEMPLATE_SLUG[t]}/background-print.png` : null),
   LOGO: () => '/builder/csc-logo-print.png',
 };
-export const FONT_FILES = ['Chewy-Regular.ttf', 'LuckiestGuy-Regular.ttf'];
+/* The Classic cover's fixed pieces (December 2026 layout), by the name the
+   builder writes in {{PART:name}}. Only these names resolve: a scene cannot
+   point a part at any other file. */
+export const PART_FILES = Object.freeze({
+  panel: '/builder/templates/comic-cover/parts/panel-print.png',
+  stamp: '/builder/templates/comic-cover/parts/stamp-print.png',
+  badge: '/builder/templates/comic-cover/parts/badge-print.png',
+  'barcode-label': '/builder/templates/comic-cover/parts/barcode-label-print.png',
+  'logo-stamp': '/builder/csc-logo-stamp.png',
+});
+export const FONT_FILES = ['Chewy-Regular.ttf', 'LuckiestGuy-Regular.ttf', 'Bangers-Regular.ttf'];
 
 /* A renderer matches fonts on the family name inside the file, not on whatever
    name a stylesheet gave it. Get that wrong and the print silently comes out in
@@ -183,6 +194,13 @@ export async function prepareScene({ sceneSvg, recipe, origin, imageFor }) {
     if (!rel) throw new Error(`No ${kind} asset defined for template "${template}"`);
     const buf = await fetchBinary(origin + rel, `${kind} for ${template}`);
     svg = svg.replace(token, dataUri(buf, rel));
+  }
+  const parts = [...new Set([...svg.matchAll(/\{\{PART:([A-Za-z0-9-]{1,32})\}\}/g)].map((m) => m[1]))];
+  for (const name of parts) {
+    const rel = PART_FILES[name];
+    if (!rel) throw new Error(`Unknown cover part "${name}"`);
+    const buf = await fetchBinary(origin + rel, `part ${name}`);
+    svg = svg.split(`{{PART:${name}}}`).join(dataUri(buf, rel));
   }
 
   /* ---- fonts: loaded explicitly, checked, never substituted ---- */

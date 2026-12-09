@@ -45,8 +45,11 @@ import {
 import {
   COMIC_PALETTE, parseTitleColour, subjectHues, chooseBurst, chooseTitle, standOff, contrastRatio,
   rankPairs, slugHash, strongestHue, keyLineFor,
-  coverBleedTarget, cutEdges, bleedShortfall, COVER_BLEED_WRAP_IN,
+  coverBleedTarget, cutEdges, bleedShortfall, COVER_BLEED_WRAP_IN, parseFurniture, barcodeFor,
 } from './compose-lib.mjs';
+import { decodeScanline } from '../../src/scripts/barcode128.js';
+import { SAFE, BARCODE as BARCODE_BOX } from '../../src/scripts/cover-layout.js';
+import { renderPreview } from './compose.mjs';
 import { coverPaletteList } from '../../src/scripts/cover-border.js';
 
 const require = createRequire(path.join(REPO, 'package.json'));
@@ -147,6 +150,20 @@ say('\n3. fields, burst colour, overrides');
   ok(JSON.stringify(parseOverrides({ Zoom: '1.3', OffsetX: '-40', OffsetY: '' })) === '{"zoom":1.3,"offsetX":-40}',
     'Zoom / OffsetX / OffsetY are read where present');
   ok(throws(() => parseOverrides({ Zoom: 'big' })), 'a non-number override is refused');
+}
+
+say('\n3b. the Classic layout\'s columns: furniture overrides and the barcode');
+{
+  ok(JSON.stringify(parseFurniture({})) === '{}', 'no columns, no overrides');
+  const all = parseFurniture({ LaunchX: '20', LaunchY: '3900', LaunchScale: '0.8', CaptionX: '300', CaptionY: '5200', BarcodeX: '3500', BarcodeY: '4800' });
+  ok(JSON.stringify(all) === '{"badge":{"x":20,"y":3900,"scale":0.8},"caption":{"x":300,"y":5200},"barcode":{"x":3500,"y":4800}}',
+    'LaunchX/LaunchY/LaunchScale, CaptionX/CaptionY, BarcodeX/BarcodeY are read per piece', JSON.stringify(all));
+  ok(JSON.stringify(parseFurniture({ BarcodeX: '3500', BarcodeY: '4800' })) === '{"barcode":{"x":3500,"y":4800}}', 'each piece on its own');
+  ok(throws(() => parseFurniture({ CaptionX: '300' }), /CaptionX and CaptionY go together/), 'an X without its Y is refused');
+  ok(throws(() => parseFurniture({ LaunchX: '20', LaunchY: '3900', LaunchScale: '1.4' }), /outside 0.75..1/), 'a badge scale outside 0.75-1 is refused');
+  ok(throws(() => parseFurniture({ BarcodeX: 'left', BarcodeY: '1' }), /not a number/), 'a non-number is refused');
+  ok(barcodeFor({ 'Issue date': '8 SEP 1981' }, 'del-boy') === 'CSC-DELBOY-080981', 'the barcode defaults to CSC-<slug>-<DDMMYY>');
+  ok(barcodeFor({ 'Issue date': '8 SEP 1981', Barcode: 'MY-OWN-123' }, 'del-boy') === 'MY-OWN-123', 'a Barcode cell overrides it');
 }
 
 say('\nBLEED: THE CUT EDGE RUNS PAST THE TRIM\n');
@@ -847,7 +864,7 @@ if (buildOk) {
     {
       const studio = await openStudio(browser, server.origin);
       const members = await studio.page.evaluate(() => Object.keys(window.__cscStudio || {}).sort().join(','));
-      ok(members === 'boxColours,exportDesign,fieldOutline,fitSubject,iconLayout,moveBoxes,placeArt,placeFile,sampleColours,setBg,setText,template,textColours',
+      ok(members === 'boxColours,coverLayout,exportDesign,fieldOutline,fitSubject,iconLayout,moveBoxes,placeArt,placeFile,placeFurniture,sampleColours,setBarcode,setBg,setText,template,textColours',
         'studio mode exposes the hook', members);
       ok(await studio.page.evaluate(() => Object.isFrozen(window.__cscStudio)), 'and it is frozen');
       await studio.context.close();
@@ -902,7 +919,6 @@ if (buildOk) {
       await ui.page.waitForFunction(() => document.querySelector('image[data-panel="art"]')?.getAttribute('opacity') === '1');
       for (const [id, v] of Object.entries(fields)) await ui.page.fill(`#tx-${id}`, v, { force: true });
       await ui.page.$eval('#sampleArt', (el) => el.click());
-      await ui.page.$eval('#zoom', (el, z) => { el.value = String(z); el.dispatchEvent(new Event('input', { bubbles: true })); }, ZOOM);
       await ui.page.$eval('#copy', (el) => { el.hidden = false; el.click(); });
       await ui.page.waitForTimeout(300);
       const viaControls = JSON.parse(await ui.page.evaluate(() => navigator.clipboard.readText()));
@@ -914,8 +930,10 @@ if (buildOk) {
         const H = window.__cscStudio;
         H.template('cover');
         const blob = await (await fetch(u)).blob();
+        /* The drop places the art and the furniture (the Classic layout);
+           neither path touches the zoom, so the automatic placement itself
+           is part of what is compared. */
         const placed = await H.placeFile('art', new File([blob], 'fixture-cutout.png', { type: 'image/png' }));
-        H.fitSubject('art', { zoom: z, offsetX: 0, offsetY: 0 });
         H.setText(fields);
         H.sampleColours();
         return { placed, recipe: H.exportDesign().recipe };
@@ -949,73 +967,68 @@ if (buildOk) {
         `zoom ${fitted.zoom}, top ${fitted.fit.achieved.top.toFixed(0)}, bottom ${fitted.fit.achieved.bottom.toFixed(0)}`);
       ok(fitted.zoom === fitted.fit.zoom && fitted.offsetY === fitted.fit.oy, 'layout() kept the fitted numbers (no clamp)');
 
-      /* The face fit, through the page, against the title as drawn. The
-         fixture's head is an ellipse at (470, 330) with radii 150 x 180. */
-      const FACE = { x: 330, y: 170, w: 280, h: 330 };
-      const fm = await openStudio(browser, server.origin);
-      const faced = await fm.page.evaluate(async ({ u, face }) => {
+      /* ───── 9c. the Classic layout through the page ─────
+         The fixture's head is an ellipse at (470, 330) with radii 150 x 180;
+         as YuNet would box it, with eye landmarks. */
+      const FACE = { x: 330, y: 170, w: 280, h: 330, landmarks: { rightEye: [420, 300], leftEye: [520, 300], mouthRight: [430, 420], mouthLeft: [510, 420] } };
+      const cl = await openStudio(browser, server.origin);
+      const classic = await cl.page.evaluate(async ({ u, face, fields }) => {
         const H = window.__cscStudio;
         const blob = await (await fetch(u)).blob();
         await H.placeFile('art', new File([blob], 'fixture-cutout.png', { type: 'image/png' }));
-        H.setText({ title: 'KA-POW!' });
+        H.setText(fields);
         await document.fonts.ready;
-        const poly = H.fieldOutline('title');
-        const withFace = H.fitSubject('art', { face });
-        const noFace = H.fitSubject('art', { face: null });
-        const override = H.fitSubject('art', { face, zoom: 1.5, offsetX: 0, offsetY: 0 });
-        return { poly, withFace, noFace, override };
-      }, { u: server.offer(art), face: FACE });
-      await fm.context.close();
-      const titleTop = Math.min(...faced.poly.map((p) => p.y));
-      ok(faced.poly.length === 4 && titleTop > 2400 && titleTop < 3800, 'fieldOutline reads the title off the scene',
-        `top ${Math.round(titleTop)}, x ${Math.round(Math.min(...faced.poly.map((p) => p.x)))}..${Math.round(Math.max(...faced.poly.map((p) => p.x)))}`);
-      const wf = faced.withFace;
-      ok(wf.status === 'face' && wf.face.clear && wf.face.zone.bottom <= wf.face.titleTop + 0.5,
-        'with a face: fitted by it, the eyes and nose above the drawn title',
-        `zoom ${wf.zoom}, zone bottom ${Math.round(wf.face.zone.bottom)}, title ${Math.round(wf.face.titleTop)}`);
-      ok(faced.noFace.status === 'needs-placement', 'with no face: NEEDS PLACEMENT', faced.noFace.reason);
-      ok(faced.override.status === 'override' && faced.override.zoom === 1.5 && faced.override.titleNudge === 0,
-        'Zoom / OffsetX / OffsetY override the face fit, and leave the title where it is');
-
-      /* A face big enough that the title has to move: tried at growing sizes
-         until the page needs a nudge, then checked against the recipe and the
-         caption box as drawn. */
-      const tallArt = path.join(TMP, 'fixture-tall-cutout.png');
-      await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="3000">
-        <ellipse cx="450" cy="600" rx="300" ry="600" fill="#e8b48a"/>
-        <path d="M60 3000 L140 1150 Q450 1000 760 1150 L840 3000 Z" fill="#2b6cb0"/></svg>`)).png().toFile(tallArt);
-      const nm = await openStudio(browser, server.origin);
-      const nudged = await nm.page.evaluate(async (u) => {
-        const H = window.__cscStudio;
-        const blob = await (await fetch(u)).blob();
-        await H.placeFile('art', new File([blob], 'fixture-tall-cutout.png', { type: 'image/png' }));
-        H.setText({ title: 'KA-POW!' });
-        await document.fonts.ready;
-        const before = H.exportDesign().recipe.text.find((t) => t.id === 'title').pos;
-        for (let h = 400; h <= 1600; h += 20) {
-          const r = H.fitSubject('art', { face: { x: 450 - h * 0.4, y: 40, w: h * 0.8, h } });
-          if (r.status === 'face' && r.titleNudge > 0) {
-            const after = H.exportDesign().recipe.text.find((t) => t.id === 'title').pos;
-            return { h, r, before, after, poly: H.fieldOutline('title') };
-          }
-        }
-        return null;
-      }, server.offer(tallArt));
-      await nm.context.close();
-      ok(!!nudged, 'a face that needs the title moved is found on the fixture', nudged ? `face h ${nudged.h}, nudge ${nudged.r.titleNudge}` : 'none');
-      if (nudged) {
-        ok(nudged.after.y - nudged.before.y === nudged.r.titleNudge && nudged.after.x === nudged.before.x,
-          'the nudge is recorded in recipe().text[title].pos, straight down', `${nudged.before.y} → ${nudged.after.y}`);
-        ok(nudged.r.titleNudge <= nudged.r.maxNudge, 'never past the allowance', `${nudged.r.titleNudge} of ${nudged.r.maxNudge}`);
-        const box = nudged.r.boxOutline;
-        const gapNow = Math.min(...[0, 0.25, 0.5, 0.75, 1].map((t) => {
-          const x = Math.max(Math.min(...box.map((p) => p.x)), Math.min(...nudged.poly.map((p) => p.x)))
-            + t * (Math.min(Math.max(...box.map((p) => p.x)), Math.max(...nudged.poly.map((p) => p.x)))
-              - Math.max(Math.min(...box.map((p) => p.x)), Math.min(...nudged.poly.map((p) => p.x))));
-          return polygonTopAt(box, x) - polygonBottomAt(nudged.poly, x);
-        }));
-        ok(gapNow >= CAPTION_GAP - 1, 'and the title as drawn is still at least 60 above the caption box', `gap ${Math.round(gapNow)}`);
-      }
+        const auto = H.fitSubject('art', { faces: [face] });
+        const autoLayout = H.coverLayout();
+        const autoScene = H.exportDesign();
+        const over = H.fitSubject('art', { faces: [face], furniture: { badge: { x: 300, y: 4000, scale: 0.8 }, caption: { x: 400, y: 5150 }, barcode: { x: 3400, y: 4700 } } });
+        const overLayout = H.coverLayout();
+        const coded = H.setBarcode('CSC-TEST-123');
+        const codedScene = H.exportDesign();
+        return { auto, autoLayout, autoScene, over, overLayout, coded, codedScene };
+      }, { u: server.offer(art), face: FACE, fields });
+      await cl.context.close();
+      const { auto: cAuto, autoLayout } = classic;
+      const img = cAuto.image, k = img.w / 900;
+      ok(cAuto.status === 'auto' && img.w >= 4199.5 && img.x <= 0.5 && img.x + img.w >= 4199.5,
+        'the cut-out is at least full width and covers the cover side to side', `x ${Math.round(img.x)}, w ${Math.round(img.w)}, ${cAuto.artScale}x`);
+      const tp = autoLayout.title, lowAt = (x) => tp[3].y + (x - tp[3].x) * (tp[2].y - tp[3].y) / (tp[2].x - tp[3].x);
+      const eyes = img.y + (300 - 0.04 * 330) * k;
+      const fx0 = img.x + 330 * k, fx1 = img.x + 610 * k;
+      ok(eyes >= Math.max(lowAt(fx0), lowAt(fx1)), 'the face (eyes to chin) is below the title as drawn', `eyes y ${Math.round(eyes)}, title bottom ${Math.round(Math.max(lowAt(fx0), lowAt(fx1)))}`);
+      const headTop = img.y + 150 * k;
+      ok(headTop < Math.max(lowAt(fx0), lowAt(fx1)), 'and the head tucks under the title', `head top y ${Math.round(headTop)}`);
+      const fr = autoLayout.furniture, rects = ['badge', 'caption', 'barcode'].map((id) => ({ id, ...fr[id] }));
+      const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+      const m = 0.03 * 4200, faceBox = { x: fx0 - m, y: eyes - m, w: fx1 - fx0 + 2 * m, h: img.y + 500 * k - eyes + 2 * m };
+      ok(rects.every((r) => !hit(r, faceBox)), 'no piece over the face box', rects.map((r) => `${r.id} ${r.x},${r.y}`).join('; '));
+      ok(rects.every((r) => r.x >= SAFE.left - 1 && r.y >= SAFE.top - 1 && r.x + r.w <= SAFE.right + 1 && r.y + r.h <= SAFE.bottom + 1), 'all inside the safe margin');
+      ok(!hit(rects[0], rects[1]) && !hit(rects[0], rects[2]) && !hit(rects[1], rects[2]), 'none overlapping');
+      const o = classic.overLayout.furniture;
+      ok(o.badge.x === 300 && o.badge.y === 4000 && o.badge.scale === 0.8 && o.caption.x === 400 && o.caption.y === 5150 && o.barcode.x === 3400 && o.barcode.y === 4700,
+        'the sheet\'s overrides win', JSON.stringify(o));
+      const svg = classic.autoScene.svg, rec = classic.autoScene.recipe;
+      ok(/data-role="masthead-bar"/.test(svg) && !/\{\{OVERLAY\}\}/.test(svg) && !/\{\{LOGO\}\}/.test(svg), 'the scene has the vector bar and no overlay or customer logo');
+      ok(['panel', 'stamp', 'logo-stamp', 'badge', 'barcode-label'].every((n) => svg.includes(`{{PART:${n}}}`)), 'and the five fixed parts as tokens');
+      const titleEl = (svg.match(/<text[^>]*font-family="Bangers"[^>]*>/g) || []);
+      ok(titleEl.length >= 2 && /data-role="title-halo"/.test(svg), 'the title is Bangers, with its white outer outline', `${titleEl.length} Bangers element(s)`);
+      const mast = svg.match(/<text[^>]*font-size="([\d.]+)"[^>]*style="[^"]*stroke-width: ([\d.]+)px[^"]*"[^>]*>(?:(?!<\/text>).)*EXCLUSIVE/);
+      ok(mast && Math.abs(Number(mast[2]) / Number(mast[1]) - 0.23) < 0.01, 'EXCLUSIVE COLLECTORS EDITION carries a 23% key line', mast ? `${mast[2]} at ${mast[1]}` : 'not found');
+      ok(rec.layout === 'classic-2' && rec.furniture && rec.furniture.barcode.encoded === 'CSC-KAPOW-080981',
+        'the recipe records the layout, the furniture and the barcode text (title and issue date by default)', rec.furniture && rec.furniture.barcode.encoded);
+      ok(classic.coded === 'CSC-TEST-123' && classic.codedScene.recipe.furniture.barcode.text === 'CSC-TEST-123', 'setBarcode overrides it');
+      /* The scene as the press gets it, at the smallest poster (12 in tall at
+         300 dpi), and the barcode scanned off the pixels. */
+      const png = await renderPreview({ svg: classic.codedScene.svg, recipe: classic.codedScene.recipe, origin: server.origin,
+        imageBytes: { art: { mime: 'image/png', buffer: fs.readFileSync(art) } }, tall: 3600 });
+      const raw = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      const vb = classic.codedScene.svg.match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number);
+      const sc = raw.info.height / vb[3], bc = classic.overLayout.furniture.barcode;
+      const col = Math.round((bc.x + 186 + 115 - vb[0]) * sc);
+      const line = [];
+      for (let y = Math.round((bc.y + BARCODE_BOX.h - vb[1]) * sc); y >= Math.round((bc.y - vb[1]) * sc); y--) line.push(raw.data[(y * raw.info.width + col) * 3]);
+      let scanned = null; try { scanned = decodeScanline(line); } catch (e) { scanned = e.message; }
+      ok(scanned === 'CSC-TEST-123', 'rendered through the print renderer at 12 in / 300 dpi, the barcode scans', scanned);
 
       /* Title colour through its own pickers, against driving them by hand. */
       const tc = await openStudio(browser, server.origin);
