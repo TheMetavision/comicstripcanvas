@@ -33,6 +33,7 @@ import {
 } from '../../src/scripts/cover-text.js';
 import {
   chooseTitle, COMIC_PALETTE, pictureCaptionColours, hueChroma, hueDistance, ART_MIN_GAP,
+  darkenForWhite, contrastRatio, titleFromCaptions, ICON_WHITE_MIN,
 } from '../../src/scripts/cover-colours.js';
 import {
   encodeB, symbolsB, decodeScanline, barcodeMarkup, barcodeText, ddmmyy, cleanB, QUIET, PATTERNS,
@@ -597,11 +598,8 @@ say('\n13. the full-bleed cover: the same furniture over the whole picture, the 
   ok(Fu.needsPlacement.length === 0 && rs.every((r) => inside(r, SAFE)), 'badge, caption and barcode placed, inside the margins', rs.map((r) => `${r.id} ${Math.round(r.x)},${Math.round(r.y)}`).join('; '));
   ok(rs.every((r) => !rectHitsPoly(r, zones[0].face, FACE_MARGIN)), 'none on the face');
   ok(rs.every((r) => r.y >= zones[0].head.y1 || r.x > zones[0].head.x + zones[0].head.w || r.x + r.w < zones[0].head.x), 'and none on the hair when the body and background have room');
-  /* Colours: the caption boxes take the picture's two; the title the palette colour that stands out from both. */
-  const pair = ['#f2c9a0', '#6fa8dc'];
-  const t = chooseTitle(pair);
-  ok(COMIC_PALETTE.some((p) => p.hex === t.hex) || ['#ffffff', '#000000'].includes(t.hex), 'the title colour is chosen from the palette against the picture\'s two colours', `${t.name} ${t.hex}, contrast ${t.contrast}`);
   ok(/pictureColours/.test(src) && /artColours\[1\] = pair\[0\]; artColours\[2\] = pair\[1\]/.test(src), 'the builder gives the caption boxes the picture\'s two colours');
+  ok(!/chooseTitle/.test(src) && /syncTitle\(\)/.test(src), 'and the title follows a caption box (no contrast-picked title on the covers)');
 }
 
 /* ───────────────────────────────────────────── 14. the bar's key lines */
@@ -665,6 +663,49 @@ say('\n15. full-bleed caption colours: the picture\'s two vivid colours, or a pa
     ok(b.source === 'picture' && hs.some((x) => x > 180 && x < 250) && hs.some((x) => x >= 10 && x <= 65),
       'the real baby picture: a blue and a warm skin/yellow', `${b.colours.join(' / ')} (hues ${hs.map(Math.round).join(', ')})`);
   } else say('  (the real baby picture is not on this machine: skipped)');
+}
+
+/* ───────────────────────────────────────────── 16. caption darkening and the title colour */
+say('\n16. full-bleed caption boxes darkened for white text; KA-POW! always a caption colour');
+{
+  /* A pale skin and a pale sky: both darkened, hue kept, just to 3:1. */
+  const w = 100, h = 100, px = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.set(y < 50 ? [234, 179, 143, 255] : [140, 190, 230, 255], (y * w + x) * 4);
+  const got = pictureCaptionColours(px, w, h, 'pale');
+  const hueOf = (hex) => hueChroma(...[1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16))).h;
+  ok(got.source === 'picture' && got.colours.every((c) => contrastRatio('#ffffff', c) >= ICON_WHITE_MIN - 0.005),
+    'picture colours: white text reaches 3:1 on both', got.colours.map((c) => `${c} ${Math.round(contrastRatio('#ffffff', c) * 100) / 100}:1`).join(', '));
+  ok(got.darkened.every(Boolean) && got.darkened.every((d) => Math.abs(hueOf(d.from) - hueOf(d.to)) < 3),
+    'darkened with the hue kept, and recorded', got.darkened.map((d) => `${d.from} -> ${d.to} (white ${d.before}:1 -> ${d.after}:1)`).join('; '));
+  const k = got.darkened[0].factor, step = darkenForWhite(got.darkened[0].from);
+  const lighter = '#' + [1, 3, 5].map((i) => Math.round(parseInt(got.darkened[0].from.slice(i, i + 2), 16) * (k + 0.01)).toString(16).padStart(2, '0')).join('');
+  ok(step.hex === got.colours[0] && contrastRatio('#ffffff', lighter) < ICON_WHITE_MIN, 'no darker than needed (one step lighter fails 3:1)', `${got.colours[0]} at ${k}`);
+  ok(darkenForWhite('#eab38f').hex === '#b78c70', 'the icons\' example: #eab38f -> #b78c70');
+  /* Already dark enough, a palette pair, the Classic burst: never changed. */
+  const darkPx = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < darkPx.length; i += 4) darkPx.set(i < darkPx.length / 2 ? [30, 70, 160, 255] : [150, 40, 30, 255], i);
+  const dk = pictureCaptionColours(darkPx, w, h, 'dark');
+  ok(dk.darkened.every((d) => d === null) && dk.colours[0] === dk.picked[0], 'a picture colour white already reads on is left as it is', dk.colours.join(' / '));
+  const grey = new Uint8ClampedArray(w * h * 4).fill(128);
+  const pal = pictureCaptionColours(grey, w, h, 'grey');
+  ok(pal.source === 'palette' && !pal.darkened && pal.colours.every((c) => COMIC_PALETTE.some((p) => p.hex === c)), 'a palette pair is never darkened', pal.colours.join(' / '));
+  const src = fs.readFileSync(path.join(REPO, 'src/scripts/product-builder.js'), 'utf8');
+  /* The builder darkens only through pictureCaptionColours, which only the full bleed's pictureColours calls. */
+  const callers = [...src.matchAll(/pictureCaptionColours\(/g)].length, pcCalls = [...src.matchAll(/pictureColours\(s[p]?\)/g)].length;
+  ok(!/darkenForWhite/.test(src) && callers === 1 && /top\.forEach\(\(hx, i\) => \{ if \(artColours\[i \+ 1\]\) artColours\[i \+ 1\] = hx; \}\)/.test(src),
+    'the Classic burst (and its caption boxes) takes the sampled colours as they are: never darkened', `${callers} caller(s), ${pcCalls} full-bleed call(s)`);
+
+  /* The title: the bottom box's colour unless the sheet's hex is one of the two. */
+  const caps = ['#FF2E97', '#19C3FF'];
+  const auto = titleFromCaptions({ mode: 'auto' }, caps), blank = titleFromCaptions({ mode: 'default' }, caps);
+  ok(auto.hex === '#19c3ff' && auto.box === 'bottom' && blank.hex === '#19c3ff' && !auto.note, 'auto or blank: the bottom caption box\'s colour', auto.hex);
+  const keepTop = titleFromCaptions({ mode: 'hex', value: '#ff2e97' }, caps), keepBottom = titleFromCaptions({ mode: 'hex', value: '#19C3FF' }, caps);
+  ok(keepTop.hex === '#ff2e97' && keepTop.box === 'top' && !keepTop.note && keepBottom.box === 'bottom' && !keepBottom.note,
+    'a hex that is one of the two is kept, top or bottom (case ignored)');
+  const off = titleFromCaptions({ mode: 'hex', value: '#a5b7c3' }, caps);
+  ok(off.hex === '#19c3ff' && off.box === 'bottom' && off.note === "title colour #a5b7c3 isn't one of the caption colours; used #19c3ff",
+    'a hex that is neither is reported and replaced by the auto colour', off.note);
+  ok([auto, keepTop, off].every((t) => t.keyLine === '#000000'), 'the key line stays black (the white outline and key line carry the contrast)');
 }
 
 say(`\n${pass} passed, ${fail} failed`);

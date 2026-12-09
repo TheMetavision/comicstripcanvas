@@ -86,7 +86,7 @@ import {
 import {
   nameLine, dateParts, todayIssueDate, fitCaption, fitDate, fitLineToSpan, lineInk, anchorForInk, parsePoly, DATE_SIZE,
 } from './cover-text.js';
-import { chooseTitle, pictureCaptionColours } from './cover-colours.js';
+import { pictureCaptionColours } from './cover-colours.js';
 import { barcodeMarkup, barcodeText, cleanB } from './barcode128.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg', SR = 0.065;
@@ -327,7 +327,9 @@ export function initProductBuilder() {
   /** The covers' text fields in the new layout; the issue date starts as today. */
   function layoutFields() {
     return classicFields(clone(COVER).map(capSlot))
-      .map((f) => (f.id === 'issue-date' ? { ...f, value: todayIssueDate() } : f));
+      .map((f) => (f.id === 'issue-date' ? { ...f, value: todayIssueDate() }
+        /* KA-POW! wears one of the caption boxes' colours: the bottom box's until somebody picks the top. */
+        : f.id === 'title' ? { ...f, follow: 'bottom', stroke: '#000000' } : f));
   }
   /** The badge and the barcode, placed automatically until somebody drags one. */
   function classicMovables() {
@@ -1177,6 +1179,54 @@ export function initProductBuilder() {
         if (ci) ci.value = f.colour;
       });
     });
+    syncTitle();
+  }
+
+  /* ---------- the cover title wears a caption box's colour ---------- */
+  /** The cover title, on a layout cover; null elsewhere. */
+  const coverTitle = () => (T && T.layout ? T.text.find((f) => f.id === 'title') || null : null);
+  /** The caption boxes' two colours, [top box, bottom box], as drawn. */
+  function captionPair() {
+    const p = resolvePalette(artColours);
+    const b = T && T.boxes && T.boxes[0];
+    const of = (fill, fallback) => {
+      if (!fill) return fallback;
+      const c = String(fill.colour || '');
+      return c.startsWith('@') ? (p[c.slice(1)] || fallback) : (c || fallback);
+    };
+    return b && b.fills && b.fills.length >= 2 ? [of(b.fills[0], p.regionA), of(b.fills[1], p.regionB)] : [p.regionA, p.regionB];
+  }
+  /**
+   * The title on the box it follows ('top' or 'bottom'), with its black key
+   * line: called whenever the burst or the box colours change. A title with
+   * no box (a saved design whose title matched neither) keeps its colour.
+   */
+  function syncTitle() {
+    const t = coverTitle(); if (!t || (t.follow !== 'top' && t.follow !== 'bottom')) return;
+    const hex = captionPair()[t.follow === 'top' ? 0 : 1];
+    if (!hex) return;
+    if (t.colours[0] !== hex || t.stroke !== '#000000') {
+      t.colours = [hex]; t.stroke = '#000000';
+      if (nodes['t-title']) layoutText(t);
+    }
+    syncTitlePicker();
+  }
+  /** A saved design without a recorded box: the box its title colour matches, if any. */
+  function deriveTitleFollow() {
+    const t = coverTitle(); if (!t || t.follow !== 'derive') return;
+    const [top, bottom] = captionPair().map((c) => String(c).toLowerCase());
+    const c = String(t.colours[0] || '').toLowerCase();
+    t.follow = c === bottom ? 'bottom' : c === top ? 'top' : null;
+    syncTitlePicker();
+  }
+  function syncTitlePicker() {
+    const t = coverTitle(); if (!t) return;
+    const pair = captionPair();
+    ['top', 'bottom'].forEach((box, i) => {
+      const b = document.getElementById(`titlebox-${box}`); if (!b) return;
+      b.style.background = pair[i];
+      b.setAttribute('aria-pressed', String(t.follow === box));
+    });
   }
 
   function repaintArt() {
@@ -1649,8 +1699,8 @@ export function initProductBuilder() {
    * The full-bleed cover's automatic placement: the picture over the whole
    * panel with the face below the title (cover-furniture.js placePicture),
    * the badge, caption box and barcode off the face, and -- unless
-   * opts.colours is false -- the caption boxes and the title coloured from the
-   * two colours that predominate in the picture. Without faces (the customer
+   * opts.colours is false -- the caption boxes coloured from the picture's
+   * two vivid colours (the title follows its box). Without faces (the customer
    * builder has no detector) the picture is centred and the furniture keeps
    * to its corners.
    */
@@ -1684,8 +1734,8 @@ export function initProductBuilder() {
    * strongest at least 40 degrees from it; greys, near-whites and near-blacks
    * never vote), or a CSC palette pair by slug when it has no two. The caption
    * boxes follow them (regions A and B, as they follow the burst on the
-   * Classic cover) and the title takes the palette colour that stands out
-   * most from both (chooseTitle, as compose picks it against a burst).
+   * Classic cover), a pale picture colour darkened (hue kept) just until
+   * white caption text reaches 3:1; the title follows its box (syncTitle).
    * Returns the pair, or null when the picture cannot be read.
    */
   let lastPictureColours = null;
@@ -1703,13 +1753,7 @@ export function initProductBuilder() {
     lastPictureColours = got;
     const pair = got.colours;
     artColours[1] = pair[0]; artColours[2] = pair[1];
-    repaintArt();
-    const t = T.text.find((f) => f.id === 'title');
-    if (t) {
-      const c = chooseTitle(pair);
-      t.colours = [c.hex]; t.stroke = c.keyLine;
-      layoutText(t); rail();
-    }
+    repaintArt();                    // the boxes, and the title on its box (syncTitle)
     return pair;
   }
 
@@ -3852,6 +3896,7 @@ export function initProductBuilder() {
         pos: f.pos ? { x: f.pos.x, y: f.pos.y } : null,
         linked: f.linked !== false,
         free: !!f.free,
+        follow: f.follow === undefined ? undefined : f.follow,
       })),
       boxes: (T.boxes || []).map((b) => ({
         id: b.id, dx: num(b.dx), dy: num(b.dy),
@@ -3913,6 +3958,7 @@ export function initProductBuilder() {
         if (t.colours) f.colours = t.colours.slice();
         f.stroke = t.stroke; f.strokeScale = t.strokeScale; f.sizeScale = t.sizeScale;
         f.rot = t.rot; f.linked = t.linked; f.free = !!t.free;
+        if (t.follow !== undefined) f.follow = t.follow;
         if (t.pos) f.pos = { x: t.pos.x, y: t.pos.y };
       }
       for (const b of snap.boxes) {
@@ -4671,7 +4717,23 @@ export function initProductBuilder() {
       const top = document.createElement('div'); top.className = 'b-fld-top';
       const lab = document.createElement('span'); lab.className = 'b-fld-lab'; lab.textContent = f.label || f.id;
       top.appendChild(lab);
-      f.colours.forEach((c, i) => {
+      /* The cover title: one of the two caption boxes' colours, nothing else. */
+      if (f === coverTitle()) {
+        const pair = captionPair();
+        ['top', 'bottom'].forEach((box, i) => {
+          const b = document.createElement('button'); b.type = 'button';
+          b.id = `titlebox-${box}`; b.className = 'b-colour';
+          b.style.background = pair[i];
+          b.setAttribute('aria-pressed', String(f.follow === box));
+          b.title = `The ${box} caption box's colour`;
+          b.setAttribute('aria-label', b.title);
+          b.addEventListener('click', () => {
+            const before = snapshot();
+            f.follow = box; syncTitle(); commit(`title:${box}`, before);
+          });
+          top.appendChild(b);
+        });
+      } else f.colours.forEach((c, i) => {
         const ci = document.createElement('input'); ci.type = 'color'; ci.value = c;
         ci.className = 'b-colour';
         ci.title = i ? 'Second colour' : 'Text colour';
@@ -4679,7 +4741,7 @@ export function initProductBuilder() {
         ci.addEventListener('input', apply); ci.addEventListener('change', apply);
         top.appendChild(ci);
       });
-      if (f.stroke !== null && f.stroke !== undefined) {
+      if (f.stroke !== null && f.stroke !== undefined && f !== coverTitle()) {
         const ks = document.createElement('input'); ks.type = 'color'; ks.value = f.stroke;
         ks.className = 'b-colour';
         ks.title = 'Key line colour';
@@ -4827,6 +4889,7 @@ export function initProductBuilder() {
           if (r.follow) { delete r.follow; ci.title = ci.title.replace(/ \(follows.*$/, ''); }
           r.colour = ci.value; if (!b.fills) b.fillColour = ci.value;
           nodes['b-' + b.id].fills[i].setAttribute('fill', ci.value);
+          syncTitle();
         };
         ci.addEventListener('input', go); ci.addEventListener('change', go);
         top.appendChild(ci);
@@ -5305,6 +5368,8 @@ export function initProductBuilder() {
       } : {}),
       text: T.text.map((f) => ({
         id: f.id, value: f.value, colours: f.colours,
+        /* Which caption box the cover title wears the colour of (null: its own, from a saved design). */
+        ...(f === coverTitle() ? { follow: f.follow || null } : {}),
         keyLine: f.stroke || null, keyLineScale: f.strokeScale, sizeScale: f.sizeScale,
         /* "Move with box", which was never recorded and so was lost on every
            reopen. It has to survive now: linked boxes that carried their words
@@ -6393,6 +6458,7 @@ export function initProductBuilder() {
       load(key);
       applyRecipe(data.recipe || {});
       const notes = restoreStudioExtras(data.recipe || {});
+      deriveTitleFollow();
 
       /* The artwork goes back where it was saved and the furniture stays
          where applyRecipe put it: placing the art must not move it again. A
@@ -6641,6 +6707,7 @@ export function initProductBuilder() {
 
     customiseReady = true;
     customiseError = null;
+    deriveTitleFollow();
     layoutAllText();
     if (selected) syncPanel();
     veil('gone');
@@ -6683,6 +6750,9 @@ export function initProductBuilder() {
       if (typeof t.keyLineScale === 'number') f.strokeScale = t.keyLineScale;
       if (typeof t.sizeScale === 'number') f.sizeScale = t.sizeScale;
       if (typeof t.rotationDeg === 'number') f.rot = t.rotationDeg;
+      /* The title's box, as recorded; a design saved before titles followed a
+         box is matched once its colours are all back (deriveTitleFollow). */
+      if (f === coverTitle()) f.follow = 'follow' in t ? t.follow : 'derive';
       /* Only when the design recorded one. A design drawn before the recipe
          carried positions has its fields where the template puts them, which
          is where they were drawn. */
@@ -6843,6 +6913,7 @@ export function initProductBuilder() {
        would be silently lost by a recipe round trip. */
     const shots = (data.recipe && data.recipe.panels) || [];
     await Promise.all(shots.map((shot) => fillPaidPanel(shot, data.panels[shot.id])));
+    deriveTitleFollow();
 
     if (data.missingPanels && data.missingPanels.length) {
       console.warn(`[builder] admin: no finished artwork for ${data.missingPanels.join(', ')}`);
@@ -7317,7 +7388,7 @@ export function initProductBuilder() {
         }
         /* The full-bleed cover: the picture over the whole panel with the face
            below the title, the furniture off the face, the caption boxes and
-           the title coloured from the picture (cover-furniture.js planPicture). */
+           the caption boxes from the picture (cover-furniture.js planPicture). */
         if (T.layout === FULLBLEED_LAYOUT && ('faces' in opts || 'face' in opts)) {
           const faces = Array.isArray(opts.faces) ? opts.faces : (opts.face ? [opts.face] : []);
           if (overridden) {
@@ -7341,6 +7412,7 @@ export function initProductBuilder() {
             colours: artColours.slice(1, 3),
             colourSource: lastPictureColours ? lastPictureColours.source : null,
             colourNames: lastPictureColours ? lastPictureColours.names || null : null,
+            colourDarkened: lastPictureColours ? lastPictureColours.darkened || null : null,
             panel: panelRectOf(panelId), image: imageRect(panelId),
           };
         }
@@ -7400,6 +7472,16 @@ export function initProductBuilder() {
       textColours(id, { colours = null, keyLine = null } = {}) {
         const f = T.text.find((x) => x.id === id), inp = $(`tx-${id}`);
         if (!f || !inp) throw new Error(`No editable text field ${id} on ${TK}`);
+        /* The cover title takes one of the caption boxes' colours, through its
+           own two buttons; its key line stays black. */
+        if (f === coverTitle()) {
+          const want = String((colours || [])[0] || '').toLowerCase();
+          const [top, bottom] = captionPair().map((c) => String(c).toLowerCase());
+          const box = want === bottom ? 'bottom' : want === top ? 'top' : null;
+          if (!box) throw new Error(`The title takes one of the caption colours (top ${top}, bottom ${bottom}), not ${want || 'nothing'}`);
+          $(`titlebox-${box}`).click();
+          return { colours: f.colours.slice(), keyLine: f.stroke || null, follow: f.follow };
+        }
         const all = [...inp.closest('.b-fld').querySelector('.b-fld-top').querySelectorAll('input[type="color"]')];
         const fills = all.slice(0, f.colours.length);
         const key = f.stroke !== null && f.stroke !== undefined ? all[f.colours.length] : null;
@@ -7472,6 +7554,8 @@ export function initProductBuilder() {
             barcode: { x: Math.round(M.barcode.x), y: Math.round(M.barcode.y), w: BARCODE.w, h: BARCODE.h, auto: M.barcode.auto !== false },
           },
           barcode: barcodeValue(),
+          captionColours: { top: captionPair()[0], bottom: captionPair()[1] },
+          titleFollows: coverTitle() ? coverTitle().follow || null : null,
           title: titleOutline(),
           image: imageRect(CUTOUT_PANEL_OF_COVER),
         };

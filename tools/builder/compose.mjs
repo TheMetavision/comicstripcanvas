@@ -62,7 +62,7 @@ import {
   DEFAULT_ART_ROOT, DEFAULT_SITE, ART_PANEL, readSheet, resolveArt, textFieldsFor, parseBurst,
   parseOverrides, parseFurniture, barcodeFor, planRows, readRunLogs, previouslyReplaced, postSave, postRerender, renderMarks,
   waitForRender, dryRunReport, uploadKeys, parseTitleColour, chooseBurst, subjectHues,
-  chooseTitle, keyLineFor, idsFileFor, readIds, appendId, createdIds, routeRow, duplicateCheck, copyPatch,
+  chooseTitle, keyLineFor, titleFromCaptions, idsFileFor, readIds, appendId, createdIds, routeRow, duplicateCheck, copyPatch,
   studioSaveCreates, CATEGORY_FOR_TEMPLATE,
   KINDS, kindOf, readKindSheet, titleOf, iconTemplateFor, resolveIconArt, iconText, iconColours,
   ICON_DEFAULTS, planIconPlacement, faceSet, smallText, parseBoxColour, artworkColours, strongestHue,
@@ -400,33 +400,31 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
       : (a.withFace ? { ...a.overrides, face: a.face } : a.overrides));
     let colours = null;
     /* The full-bleed cover's colours are its picture's (fitSubject took them). */
-    if (a.fullBleed) colours = { colours: fit.colours || null, picture: true, source: fit.colourSource || null, names: fit.colourNames || null };
+    if (a.fullBleed) colours = { colours: fit.colours || null, picture: true, source: fit.colourSource || null, names: fit.colourNames || null, darkened: fit.colourDarkened || null };
     else if (a.burst.mode === 'sample') colours = H.sampleColours();
     else if (a.burst.mode === 'hex') colours = H.setBg(a.burst.value);
     const art = H.exportDesign().recipe.background;
     /* After the colours: "Take colours from photo" places the furniture
        again (against the same faces), so this is where it finally is. */
     const layout = a.faces ? H.coverLayout() : null;
-    return { placed, fit, colours, art, layout, titlePoly: H.fieldOutline('title') };
+    return { placed, fit, colours, art, layout, captions: H.coverLayout().captionColours, titlePoly: H.fieldOutline('title') };
   }, {
     panel: ART_PANEL, fileUrl, name, type: MIME_BY_EXT[path.extname(name).toLowerCase()] || 'image/png',
     fields, burst, overrides: overrides || {}, face: face || null, withFace: face !== undefined,
     faces: faces || null, furniture: furniture || {}, barcode: barcode || null, fullBleed, slug,
   });
 
-  let titleChoice = null;
-  if (title && title.mode !== 'default') {
-    /* Against the burst on the Classic cover, the picture's two colours on the full bleed. */
-    const pair = (fullBleed ? (first.colours && first.colours.colours) || [] : (first.art && first.art.artColours || []).slice(1, 3))
-      .map((h) => String(h).toLowerCase());
-    titleChoice = title.mode === 'hex' ? { hex: title.value, keyLine: keyLineFor(title.value) } : chooseTitle(pair);
-  }
+  /* KA-POW! wears one of the two caption boxes' colours (on the Classic
+     cover they mirror the burst; on the full bleed they are the picture's,
+     after any darkening): the bottom box's, or the sheet's hex when it is one
+     of the two. A hex that is neither is reported and replaced, not fatal. */
+  const titleChoice = titleFromCaptions(title || { mode: 'default' }, [first.captions.top, first.captions.bottom]);
   const last = await page.evaluate((t) => {
     const H = window.__cscStudio;
     const set = t ? H.textColours('title', { colours: [t.hex], keyLine: t.keyLine }) : null;
     const { svg, recipe } = H.exportDesign();
     return { set, svg, recipe };
-  }, titleChoice ? { hex: titleChoice.hex, keyLine: titleChoice.keyLine } : null);
+  }, { hex: titleChoice.hex, keyLine: titleChoice.keyLine });
   return { ...first, title: titleChoice, svg: last.svg, recipe: last.recipe };
 }
 
@@ -1073,6 +1071,10 @@ export async function main(argv, {
             qualifying: burst.qualifying || null, fellBack: burst.fellBack ?? null, dominant: burst.dominant || null }
           : { mode: burst.mode };
         rec.titleColour = built.title;
+        if (built.title && built.title.note) rec.notes = [...(rec.notes || []), built.title.note];
+        for (const [i, dk] of ((built.colours && built.colours.darkened) || []).entries()) {
+          if (dk) rec.notes = [...(rec.notes || []), `${i ? 'bottom' : 'top'} caption box darkened ${dk.from} → ${dk.to} (white ${dk.before}:1 → ${dk.after}:1)`];
+        }
         needsPlacement = rec.placement === 'needs-placement';
         if (rec.needsPlacementPieces.length) {
           const why = rec.needsPlacementPieces.map((id) => `${id}: ${(built.fit.placementReasons || {})[id] || 'no spot'}`).join('; ');
@@ -1311,7 +1313,8 @@ export async function main(argv, {
             + (rec.mouthOverlap ? ', title over mouth/chin' : '')
             + (rec.picture && rec.burst.pair ? `, caption boxes ${rec.burst.pair.join('/')} (${rec.burst.mode === 'palette' ? `no vivid colours: palette ${(rec.burst.names || []).join('/')}` : 'from the picture'})`
               : rec.burst.pair ? `, burst ${rec.burst.names ? rec.burst.names.join('/') : rec.burst.pair.join('/')}` : `, burst ${rec.burst.mode}`)
-            + (rec.titleColour ? `, title ${rec.titleColour.name || rec.titleColour.hex}` : '')
+            + (rec.titleColour ? `, title ${rec.titleColour.hex} (${rec.titleColour.box} caption box)` : '')
+            + (rec.notes && rec.notes.length ? `, ${rec.notes.join('; ')}` : '')
             + `, build ${humanMs(timings.build)}, render ${humanMs(timings.render)}`
             + (fit ? `, top ${Math.round(fit.top)} bottom ${Math.round(fit.bottom)}` : '')
             + (rec.fit && rec.fit.overridden.length ? ` (override ${rec.fit.overridden.join('/')})` : '')

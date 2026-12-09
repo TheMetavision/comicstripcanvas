@@ -144,6 +144,28 @@ export function artworkColours(rgba, w, h, { alphaMin = 128 } = {}) {
 }
 
 
+/* White text on an artwork fill must reach at least this contrast. */
+export const ICON_WHITE_MIN = 3;
+
+/**
+ * The fill darkened, hue kept, until white text on it reaches `min`:1.
+ * All three channels are scaled by the same factor, which leaves the hue
+ * exactly where it was (and the HSV saturation too); a 1% step at a time, so
+ * it stops at the lightest fill that passes. A fill that already passes is
+ * returned unchanged.
+ */
+export function darkenForWhite(hex, min = ICON_WHITE_MIN) {
+  const before = contrastRatio('#ffffff', hex);
+  if (before >= min) return { hex, changed: false, before: Math.round(before * 100) / 100, after: Math.round(before * 100) / 100 };
+  const [r, g, b] = rgbOf(hex);
+  let k = 1, out = hex;
+  while (k > 0 && contrastRatio('#ffffff', out) < min) {
+    k = Math.round((k - 0.01) * 100) / 100;
+    out = hexOf(r * k, g * k, b * k);
+  }
+  return { hex: out, changed: true, factor: k, before: Math.round(before * 100) / 100, after: Math.round(contrastRatio('#ffffff', out) * 100) / 100 };
+}
+
 /**
  * A full-bleed cover's two caption-box colours: the picture's two vivid
  * colours (artworkColours: the strongest vivid hue, then the strongest at
@@ -155,10 +177,39 @@ export function artworkColours(rgba, w, h, { alphaMin = 128 } = {}) {
  */
 export function pictureCaptionColours(rgba, w, h, slug = '') {
   const art = artworkColours(rgba, w, h);
-  if (art) return { colours: [art.first, art.second], source: 'picture', hues: art.hues };
+  if (art) {
+    /* A pale picture colour is darkened, hue kept, just until white caption
+       text on it reaches 3:1 -- as the icons' boxes are. A palette pair is
+       never changed. */
+    const d = [darkenForWhite(art.first), darkenForWhite(art.second)];
+    return { colours: d.map((x) => x.hex), source: 'picture', hues: art.hues, picked: [art.first, art.second],
+      darkened: d.map((x, i) => (x.changed ? { from: [art.first, art.second][i], to: x.hex, factor: x.factor, before: x.before, after: x.after } : null)) };
+  }
   const n = COMIC_PALETTE.length;
   const i = slugHash(`${slug}:quote`) % n;
   let j = slugHash(`${slug}:attribution`) % n;
   if (j === i) j = (j + 1) % n;
   return { colours: [COMIC_PALETTE[i].hex, COMIC_PALETTE[j].hex], source: 'palette', names: [COMIC_PALETTE[i].name, COMIC_PALETTE[j].name] };
+}
+
+/**
+ * The cover title's colour: always one of the two caption boxes' colours (on
+ * the Classic cover they mirror the burst, on the full bleed they are the
+ * picture's). Auto -- "auto", blank, or nothing asked -- is the bottom box's.
+ * A hex is kept only when it is one of the two (case ignored); otherwise the
+ * auto colour is used and `note` says so. The title's white outer outline
+ * and black key line carry the contrast, so no contrast rule applies.
+ *
+ * @param {{mode: 'default'|'auto'|'hex', value?: string}} want  parseTitleColour()
+ * @param {[string, string]} captions  [top box, bottom box]
+ * @returns {{hex, box: 'top'|'bottom', keyLine: '#000000', requested: string|null, note: string|null}}
+ */
+export function titleFromCaptions(want, captions) {
+  const [top, bottom] = captions.map((c) => String(c).toLowerCase());
+  const auto = { hex: bottom, box: 'bottom', keyLine: '#000000', requested: null, note: null };
+  if (!want || want.mode !== 'hex') return auto;
+  const v = String(want.value).toLowerCase();
+  if (v === bottom) return { ...auto, requested: v };
+  if (v === top) return { hex: top, box: 'top', keyLine: '#000000', requested: v, note: null };
+  return { ...auto, requested: v, note: `title colour ${v} isn't one of the caption colours; used ${bottom}` };
 }

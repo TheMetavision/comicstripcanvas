@@ -58,6 +58,11 @@ box → live text.
   the caption box's inner shapes on the glyph outlines (`src/scripts/cover-text.js`,
   ink boxes from `tools/builder/font-ink.mjs` into metrics.json). The quote may
   take two lines; the name is one line, always written "– Name –".
+- KA-POW! always wears one of the two caption boxes' colours: the bottom box's
+  (on the Classic cover, the left burst colour) unless someone picks the top
+  box; it follows every colour change. Its white outline and black key line
+  carry the contrast. A sheet hex that is neither caption colour is reported
+  and replaced.
 
 ## The full-bleed cover (December 2026)
 
@@ -67,7 +72,9 @@ a picture that covers the canvas and the wrap with the face below the title
 (`placePicture` / `planPicture` in `cover-furniture.js`). Its caption boxes take
 the picture's two vivid colours (the icons' rule: the strongest vivid hue, then
 the strongest 40° or more away; greys, near-whites and near-blacks ignored), or
-a CSC palette pair by slug when it has none and the title the palette colour that
+a CSC palette pair by slug when it has none. A pale picture colour is darkened,
+hue kept, just until white caption text reaches 3:1 (as on the icons); a
+palette pair, a hex and the Classic burst are never changed and the title the palette colour that
 stands out from both (`src/scripts/cover-colours.js`). Its recipe layout is
 `fullbleed-2`.
 

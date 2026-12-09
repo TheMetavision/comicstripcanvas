@@ -209,7 +209,9 @@ if (buildOk) {
       await document.fonts.ready;
       H.fitSubject('art', { zoom: 1.3, offsetX: 20, offsetY: -40 });
       H.setBg(['#00aeef', '#8a2be2']);
-      H.textColours('title', { colours: ['#000000'], keyLine: '#ffffff' });
+      /* The title wears a caption box's colour: the top box's here, so the
+         reopened design has to bring back which box it follows, not only the colour. */
+      H.textColours('title', { colours: [H.coverLayout().captionColours.top] });
       return H.exportDesign();
     }, server.offer(art));
     await a.context.close();

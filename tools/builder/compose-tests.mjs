@@ -1082,24 +1082,52 @@ if (buildOk) {
       let scanned = null; try { scanned = decodeScanline(line); } catch (e) { scanned = e.message; }
       ok(scanned === 'CSC-TEST-123', 'rendered through the print renderer at 12 in / 300 dpi, the barcode scans', scanned);
 
-      /* Title colour through its own pickers, against driving them by hand. */
+      /* KA-POW! wears a caption box's colour: the bottom box's by default,
+         following every colour change; a box picked by hand stays picked. */
       const tc = await openStudio(browser, server.origin);
-      const viaHookColours = await tc.page.evaluate(() => {
-        window.__cscStudio.textColours('title', { colours: ['#fff200'], keyLine: '#000000' });
-        return window.__cscStudio.exportDesign().recipe;
+      const follow = await tc.page.evaluate(() => {
+        const H = window.__cscStudio;
+        const title = () => H.exportDesign().recipe.text.find((t) => t.id === 'title');
+        const caps = () => H.coverLayout().captionColours;
+        const out = {};
+        out.fresh = { title: title(), caps: caps() };
+        H.setBg(['#00aeef', '#8a2be2']);
+        out.afterBurst = { title: title(), caps: caps() };
+        out.viaHook = H.textColours('title', { colours: [caps().top] });
+        out.hookRecipe = H.exportDesign().recipe;
+        H.setBg(['#ff1039', '#daff11']);
+        out.pickedThenBurst = { title: title(), caps: caps() };
+        let refused = null; try { H.textColours('title', { colours: ['#123456'] }); } catch (e) { refused = e.message; }
+        out.refused = refused;
+        const fld = document.querySelector('#tx-title').closest('.b-fld');
+        out.inputs = fld.querySelectorAll('.b-fld-top input[type="color"]').length;
+        out.buttons = [...fld.querySelectorAll('.b-fld-top button')].map((x) => x.id);
+        /* A caption box's colour changed by hand: the title follows that box too. */
+        const top = document.getElementById('boxfill-caption-0');
+        top.value = '#336699'; top.dispatchEvent(new Event('input', { bubbles: true }));
+        out.handFill = { title: title(), caps: caps() };
+        return out;
       });
       await tc.context.close();
       const tm = await openStudio(browser, server.origin);
-      const viaPickers = await tm.page.evaluate(() => {
-        const pickers = document.querySelector('#tx-title').closest('.b-fld').querySelectorAll('.b-fld-top input[type="color"]');
-        [['#fff200', 0], ['#000000', 1]].forEach(([v, i]) => { pickers[i].value = v; pickers[i].dispatchEvent(new Event('input', { bubbles: true })); });
-        return window.__cscStudio.exportDesign().recipe;
+      const viaButton = await tm.page.evaluate(() => {
+        const H = window.__cscStudio;
+        H.setBg(['#00aeef', '#8a2be2']);
+        document.getElementById('titlebox-top').click();
+        return H.exportDesign().recipe;
       });
       await tm.context.close();
-      const titleOf = (r) => r.text.find((t) => t.id === 'title');
-      ok(JSON.stringify(titleOf(viaHookColours).colours) === '["#fff200"]' && titleOf(viaHookColours).keyLine === '#000000',
-        'textColours records the title colour and black key line in the recipe', JSON.stringify(titleOf(viaHookColours).colours));
-      ok(JSON.stringify(viaHookColours) === JSON.stringify(viaPickers), 'exactly as a manual edit of its pickers does (whole recipe)');
+      const lc = (v) => String(v).toLowerCase();
+      ok(lc(follow.fresh.title.colours[0]) === lc(follow.fresh.caps.bottom) && follow.fresh.title.follow === 'bottom' && follow.fresh.title.keyLine === '#000000',
+        'a new cover\'s title is the bottom caption box\'s colour, black key line', `${follow.fresh.title.colours[0]} = ${follow.fresh.caps.bottom}`);
+      ok(lc(follow.afterBurst.title.colours[0]) === lc(follow.afterBurst.caps.bottom) && lc(follow.afterBurst.caps.bottom) === '#00aeef',
+        'the burst changes: the title follows the bottom box (the left burst colour)', follow.afterBurst.title.colours[0]);
+      ok(follow.viaHook.follow === 'top' && lc(follow.pickedThenBurst.title.colours[0]) === lc(follow.pickedThenBurst.caps.top),
+        'picked by hand (top box), it stays on the top box as the colours change', `${follow.pickedThenBurst.title.colours[0]} = top ${follow.pickedThenBurst.caps.top}`);
+      ok(/one of the caption colours/.test(follow.refused || ''), 'a colour that is neither caption colour is refused', follow.refused);
+      ok(follow.inputs === 0 && follow.buttons.join() === 'titlebox-top,titlebox-bottom', 'the title colour control offers just the two caption colours', follow.buttons.join(', '));
+      ok(lc(follow.handFill.title.colours[0]) === '#336699', 'a caption box recoloured by hand carries the title with it', follow.handFill.title.colours[0]);
+      ok(JSON.stringify(follow.hookRecipe) === JSON.stringify(viaButton), 'textColours does exactly what the top-box button does (whole recipe)');
     }
 
     /* ─────────────────────────────── 10. save guards */

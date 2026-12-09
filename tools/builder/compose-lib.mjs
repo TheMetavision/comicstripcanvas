@@ -12,10 +12,12 @@ import { barcodeText, cleanB } from '../../src/scripts/barcode128.js';
 import {
   COMIC_PALETTE, luminance, contrastRatio, TITLE_MIN_CONTRAST, TITLE_WHITE, TITLE_BLACK, keyLineFor, chooseTitle,
   hueChroma, hueDistance, HUE_BINS, slugHash, ART_NEAR_BLACK, ART_NEAR_WHITE, ART_MIN_CHROMA, ART_MIN_GAP, artworkColours, hexOf,
+  ICON_WHITE_MIN, darkenForWhite, titleFromCaptions,
 } from '../../src/scripts/cover-colours.js';
 export {
   COMIC_PALETTE, luminance, contrastRatio, TITLE_MIN_CONTRAST, TITLE_WHITE, TITLE_BLACK, keyLineFor, chooseTitle,
   hueChroma, hueDistance, HUE_BINS, slugHash, ART_NEAR_BLACK, ART_NEAR_WHITE, ART_MIN_CHROMA, ART_MIN_GAP, artworkColours,
+  ICON_WHITE_MIN, darkenForWhite, titleFromCaptions,
 };
 import fs from 'node:fs';
 import path from 'node:path';
@@ -172,7 +174,7 @@ export function parseBurst(cell) {
   throw new Error(`Burst colour "${v}" is not auto, sample, #rrggbb or #rrggbb/#rrggbb`);
 }
 
-/** "auto" -> the palette colour that stands out most from the burst; "#rrggbb"; empty -> leave it. */
+/** "auto" or empty -> the bottom caption box's colour; "#rrggbb" -> kept when it is one of the two caption colours (titleFromCaptions). */
 export function parseTitleColour(cell) {
   const v = String(cell ?? '').trim();
   if (!v) return { mode: 'default' };
@@ -1006,28 +1008,6 @@ export function parseBoxColour(cell) {
   if (/^palette$/i.test(v)) return { mode: 'palette' };
   if (/^#?[0-9a-f]{6}$/i.test(v)) return { mode: 'hex', value: `#${v.replace(/^#/, '').toLowerCase()}` };
   throw new Error(`box colour "${v}" is not auto, template, palette or a #rrggbb hex`);
-}
-
-/* White text on an artwork fill must reach at least this contrast. */
-export const ICON_WHITE_MIN = 3;
-
-/**
- * The fill darkened, hue kept, until white text on it reaches `min`:1.
- * All three channels are scaled by the same factor, which leaves the hue
- * exactly where it was (and the HSV saturation too); a 1% step at a time, so
- * it stops at the lightest fill that passes. A fill that already passes is
- * returned unchanged.
- */
-export function darkenForWhite(hex, min = ICON_WHITE_MIN) {
-  const before = contrastRatio('#ffffff', hex);
-  if (before >= min) return { hex, changed: false, before: Math.round(before * 100) / 100, after: Math.round(before * 100) / 100 };
-  const [r, g, b] = rgbOf(hex);
-  let k = 1, out = hex;
-  while (k > 0 && contrastRatio('#ffffff', out) < min) {
-    k = Math.round((k - 0.01) * 100) / 100;
-    out = hexOf(r * k, g * k, b * k);
-  }
-  return { hex: out, changed: true, factor: k, before: Math.round(before * 100) / 100, after: Math.round(contrastRatio('#ffffff', out) * 100) / 100 };
 }
 
 /**
