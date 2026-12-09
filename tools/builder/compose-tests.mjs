@@ -49,6 +49,7 @@ import {
 } from './compose-lib.mjs';
 import { decodeScanline } from '../../src/scripts/barcode128.js';
 import { SAFE, BARCODE as BARCODE_BOX } from '../../src/scripts/cover-layout.js';
+import { rectPolyDistance } from '../../src/scripts/cover-furniture.js';
 import { renderPreview } from './compose.mjs';
 import { coverPaletteList } from '../../src/scripts/cover-border.js';
 
@@ -1000,8 +1001,11 @@ if (buildOk) {
       ok(headTop < Math.max(lowAt(fx0), lowAt(fx1)), 'and the head tucks under the title', `head top y ${Math.round(headTop)}`);
       const fr = autoLayout.furniture, rects = ['badge', 'caption', 'barcode'].map((id) => ({ id, ...fr[id] }));
       const hit = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-      const m = 0.03 * 4200, faceBox = { x: fx0 - m, y: eyes - m, w: fx1 - fx0 + 2 * m, h: img.y + 500 * k - eyes + 2 * m };
-      ok(rects.every((r) => !hit(r, faceBox)), 'no piece over the face box', rects.map((r) => `${r.id} ${r.x},${r.y}`).join('; '));
+      /* The protected face: the ellipse in the face box, from the eye line round the chin, plus 3% of the width. */
+      const m = 0.03 * 4200, ecx = (fx0 + fx1) / 2, ecy = img.y + 335 * k, ea = 140 * k, eb = 165 * k;
+      const facePoly = [];
+      for (let i = 0; i <= 48; i++) { const t = Math.asin(Math.max(-1, Math.min(1, (eyes - ecy) / eb))); const a = t + (Math.PI - 2 * t) * i / 48; facePoly.push([ecx + ea * Math.cos(a), ecy + eb * Math.sin(a)]); }
+      ok(rects.every((r) => rectPolyDistance(r, facePoly) >= m - 2), 'no piece within the margin of the face', rects.map((r) => `${r.id} ${r.x},${r.y} (${Math.round(rectPolyDistance(r, facePoly))})`).join('; '));
       ok(rects.every((r) => r.x >= SAFE.left - 1 && r.y >= SAFE.top - 1 && r.x + r.w <= SAFE.right + 1 && r.y + r.h <= SAFE.bottom + 1), 'all inside the safe margin');
       ok(!hit(rects[0], rects[1]) && !hit(rects[0], rects[2]) && !hit(rects[1], rects[2]), 'none overlapping');
       const o = classic.overLayout.furniture;
@@ -1017,6 +1021,36 @@ if (buildOk) {
       ok(rec.layout === 'classic-2' && rec.furniture && rec.furniture.barcode.encoded === 'CSC-KAPOW-080981',
         'the recipe records the layout, the furniture and the barcode text (title and issue date by default)', rec.furniture && rec.furniture.barcode.encoded);
       ok(classic.coded === 'CSC-TEST-123' && classic.codedScene.recipe.furniture.barcode.text === 'CSC-TEST-123', 'setBarcode overrides it');
+      ok(/data-role="panel-extension"/.test(svg), 'the 92 panel runs up into the wrap (the vector extension)');
+      ok(svg.includes('>\u2013 Del Boy \u2013<') && !svg.includes('\u2014 Del Boy'), 'the name line is "– Del Boy –": the sheet\'s em dash replaced, never doubled');
+      const tsp = (v) => new RegExp(`<tspan[^>]*>${v}</tspan>`).test(svg);
+      ok(tsp('8') && tsp('SEP') && tsp('1981') && !tsp('31'), 'the date boxes show 8, then SEP over 1981 -- no "31"');
+      const capEls = svg.match(/<text[^>]*>(?:(?!<\/text>).)*(?:millionaires|Del Boy)(?:(?!<\/text>).)*<\/text>/g) || [];
+      ok(capEls.length === 2 && capEls.every((e) => /fill: rgb\(255, 255, 255\)|fill: #FFFFFF|fill:#FFFFFF/i.test(e) && /stroke: rgb\(0, 0, 0\)|stroke: #000000/i.test(e)),
+        'both caption lines white with a black key line', capEls.map((e) => (e.match(/style="([^"]*)"/) || [])[1]).join(' | '));
+
+      /* ───── 9d. the full-bleed cover on the same furniture ───── */
+      const fbp = await openStudio(browser, server.origin);
+      const fb = await fbp.page.evaluate(async ({ u, face, fields }) => {
+        const H = window.__cscStudio;
+        H.template('cover-fullbleed');
+        const blob = await (await fetch(u)).blob();
+        await H.placeFile('art', new File([blob], 'fixture-picture.png', { type: 'image/png' }));
+        H.setText(fields);
+        await document.fonts.ready;
+        const fit = H.fitSubject('art', { faces: [face] });
+        return { fit, layout: H.coverLayout(), scene: H.exportDesign() };
+      }, { u: server.offer(art), face: FACE, fields });
+      await fbp.context.close();
+      const fsvg = fb.scene.svg, fi = fb.fit.image;
+      ok(/data-role="masthead-bar"/.test(fsvg) && /data-role="panel-extension"/.test(fsvg) && !/\{\{OVERLAY\}\}/.test(fsvg) && !/\{\{LOGO\}\}/.test(fsvg)
+        && ['panel', 'stamp', 'logo-stamp', 'badge', 'barcode-label'].every((n) => fsvg.includes(`{{PART:${n}}}`)),
+      'full bleed: the split masthead, the panel extension, the stamp with the CSC logo, the badge and the barcode; no overlay');
+      ok(/font-family="Bangers"/.test(fsvg) && fsvg.includes('>\u2013 Del Boy \u2013<') && /<tspan[^>]*>SEP<\/tspan>/.test(fsvg), 'KA-POW! in Bangers, the caption treatment and the date boxes');
+      ok(fi.x <= 0.5 && fi.y <= 0.5 && fi.x + fi.w >= 4199.5 && fi.y + fi.h >= 5799.5, 'the picture covers the canvas', JSON.stringify(fi));
+      const ff = fb.layout.furniture, frs = ['badge', 'caption', 'barcode'].map((id) => ({ id, ...ff[id] }));
+      ok(frs.every((r) => r.x >= SAFE.left - 1 && r.x + r.w <= SAFE.right + 1 && r.y + r.h <= SAFE.bottom + 1), 'its furniture inside the margins');
+      ok(fb.scene.recipe.layout === 'fullbleed-2' && Array.isArray(fb.fit.colours) && fb.fit.colours.length === 2, 'the recipe records the layout; the caption boxes took two colours from the picture', JSON.stringify(fb.fit.colours));
       /* The scene as the press gets it, at the smallest poster (12 in tall at
          300 dpi), and the barcode scanned off the pixels. */
       const png = await renderPreview({ svg: classic.codedScene.svg, recipe: classic.codedScene.recipe, origin: server.origin,

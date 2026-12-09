@@ -74,10 +74,19 @@ import { alphaBounds, scaleBounds, fitCutout, placeCover } from './subject-fit.j
    art's and the furniture's automatic placement, and the barcode. All three
    are pure modules shared with compose and the tests. */
 import {
-  classicFields, barMarkup, barPolygons, PANEL_RECT, STAMP_RECT, LOGO_RECT, BADGE, BARCODE,
-  FURNITURE_DEFAULT, TITLE, TITLE_OUTLINE, PART_SOURCE,
+  classicFields, barMarkup, barPolygons, panelExtensionMarkup, PANEL_RECT, STAMP_RECT, LOGO_RECT, BADGE, BARCODE,
+  FURNITURE_DEFAULT, TITLE, TITLE_OUTLINE, PART_SOURCE, DATE_BOXES,
 } from './cover-layout.js';
-import { planCover, placeFurniture, estimateFace, gridOf, STEP as FURNITURE_STEP } from './cover-furniture.js';
+import {
+  planCover, planPicture, placeFurniture, estimateFace, gridOf, STEP as FURNITURE_STEP,
+} from './cover-furniture.js';
+/* The text that fits a shape: the caption lines (to their box's inner shape),
+   the date boxes and the masthead words, all measured on the glyph outlines;
+   the "– Name –" line; the issue date's day, month and year. */
+import {
+  nameLine, dateParts, todayIssueDate, fitCaption, fitDate, fitLineToSpan, lineInk, anchorForInk, parsePoly, DATE_SIZE,
+} from './cover-text.js';
+import { chooseTitle } from './cover-colours.js';
 import { barcodeMarkup, barcodeText, cleanB } from './barcode128.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg', SR = 0.065;
@@ -176,6 +185,9 @@ const PART_HREF = (name) => (name === 'logo-stamp'
 /* The layout version a Classic recipe records, so a design drawn on the
    older overlay layout is not restored into this one at its old positions. */
 const CLASSIC_LAYOUT = 'classic-2';
+/* The full-bleed cover on the same furniture (the split masthead, the date
+   boxes, the fitted caption, the barcode), its picture running to the edges. */
+const FULLBLEED_LAYOUT = 'fullbleed-2';
 
 /** Which templates each mounted product may switch between. */
 const VARIANTS = {
@@ -302,15 +314,20 @@ export function initProductBuilder() {
   /* The cover furniture occupies only the middle of its artwork, so at print size
      it reads small. Scale it about its own centre until it reaches the face. */
   // cx/cy is where the furniture currently centres; to is where it should end up
-  /* The full-bleed cover only: the Classic cover has its own layout now. */
-  const FURNITURE_FIT = {
-    'cover-fullbleed': { cx: 2118, cy: 2714, tx: 2100, ty: 2900, scale: 1.20 },
-  };
+  /* Neither cover is inset any more: both have the layout of cover-layout.js
+     (the full-bleed one was scaled 1.20 about { cx: 2118, cy: 2714 } onto
+     { 2100, 2900 } until it took the same furniture as the Classic). */
+  const FURNITURE_FIT = {};
   /** The caption box where the Classic layout first puts it, at its drawn size. */
   function classicBoxes() {
     return clone(CAPBOX).map((b) => ({
       ...b, x: FURNITURE_DEFAULT.caption.x, y: FURNITURE_DEFAULT.caption.y, lift: 0, auto: true,
     }));
+  }
+  /** The covers' text fields in the new layout; the issue date starts as today. */
+  function layoutFields() {
+    return classicFields(clone(COVER).map(capSlot))
+      .map((f) => (f.id === 'issue-date' ? { ...f, value: todayIssueDate() } : f));
   }
   /** The badge and the barcode, placed automatically until somebody drags one. */
   function classicMovables() {
@@ -441,21 +458,25 @@ export function initProductBuilder() {
        badge and the barcode are movable pieces (T.movables) and the caption
        box is the template's one box. See cover-layout.js. */
     cover: {
-      name: 'Cover', classic: true, titleFont: TITLE.font,
+      name: 'Cover', classic: true, layout: CLASSIC_LAYOUT, titleFont: TITLE.font,
       canvas: { width: 4200, height: 5800, dpi: 200 },
       bg: { type: 'image', href: ASSET.cover_bg, tintable: true },
       art: { id: 'art', x: 397, y: 378, width: 3411, height: 5000 },
       overlay: null,
-      boxes: classicBoxes(), text: classicFields(clone(COVER).map(capSlot)),
+      boxes: classicBoxes(), text: layoutFields(),
       movables: classicMovables(),
     },
+    /* The full-bleed cover: the same furniture as the Classic -- no overlay
+       picture and no customer logo any more (the stamp carries the CSC logo)
+       -- over the whole picture, which runs into the wrap. */
     'cover-fullbleed': {
-      name: 'Cover (full bleed)', logo: { x: 3354, y: 640, width: 237, height: 183, fillPlate: true },
+      name: 'Cover (full bleed)', layout: FULLBLEED_LAYOUT, titleFont: TITLE.font,
       canvas: { width: 4200, height: 5800, dpi: 200 },
       bg: null,
       art: { id: 'art', x: 0, y: 0, width: 4200, height: 5800 },
-      overlay: ASSET.cover_ov,
-      boxes: clone(CAPBOX), text: clone(COVER).map(capSlot),
+      overlay: null,
+      boxes: classicBoxes(), text: layoutFields(),
+      movables: classicMovables(),
     },
     'icon-portrait': iconTemplate('Icon portrait', 'portrait', SIZES.portrait),
     'icon-landscape': iconTemplate('Icon landscape', 'landscape', SIZES.landscape),
@@ -530,7 +551,7 @@ export function initProductBuilder() {
       }
       if (!f.pos) f.pos = defaultPos(f);
     });
-    if (T.classic) syncBadgeFields();
+    if (T.layout) syncBadgeFields();
     bg = T.bg && T.bg.type === 'colour' ? T.bg.value : null;
     [...sw.children].forEach((b) => b.setAttribute('aria-pressed', b.dataset.k === key));
     replaceStyle = styleForTemplate(key);
@@ -1022,7 +1043,7 @@ export function initProductBuilder() {
       svg.append(nodes.logoPlate, nodes.logo);
       placeLogo();
     }
-    if (T.classic) drawClassic();
+    if (T.layout) drawClassic();
 
     syncBoxFollowers();
     T.boxes.forEach((b) => {
@@ -1079,7 +1100,7 @@ export function initProductBuilder() {
       if (f.stroke) t.setAttribute('stroke', f.stroke);
       /* The Classic title's white outer outline: a copy of the title drawn
          first, in white, with a wider stroke. layoutText keeps it in step. */
-      if (T.classic && f.id === 'title') {
+      if (T.layout && f.id === 'title') {
         nodes['h-' + f.id] = mk('text', {
           'text-anchor': 'middle', 'font-family': FONTOF(f.id), 'data-role': 'title-halo',
           fill: '#FFFFFF', stroke: '#FFFFFF', 'paint-order': 'stroke', 'stroke-linejoin': 'round',
@@ -1260,7 +1281,7 @@ export function initProductBuilder() {
 
   /** Put a field back on its default centre, undoing any Move text drag. */
   function recentreText(f) {
-    f.pos = defaultPos(f);
+    f.pos = defaultPos(f); f.free = false;
     layoutText(f);
   }
 
@@ -1301,20 +1322,30 @@ export function initProductBuilder() {
         if (bn) bn.g.setAttribute('transform', boxTransform(b));
       }
     }
+    /* The new cover layout's fitted text: the date boxes and the caption
+       lines go to their shapes (cover-text.js). */
+    if (T.layout && (f.dateRole || (f.shapeFit && !f.free))) { layoutShaped(f); return; }
     const el = nodes['t-' + f.id], a = anchorOf(f);
     // Asking for bigger text means asking for a bigger element, so the allowance
     // scales too -- otherwise auto-fit immediately claws back whatever you added.
     const grow = f.sizeScale || 1;
     a.w *= grow; a.h *= grow;
-    let size = f.fontSize * grow, lines = [f.value];
+    const shown = shownValue(f);
+    let size = f.fontSize * grow, lines = [shown];
     const fam = FONTOF(f.id);
     const measure = (txt, s) => textWidth(txt, s, fam);
     /* The author's own breaks, decided once and outside the loop: they do not
        depend on the size, and re-splitting on every pass would be forty copies
        of the same answer. A value with no break gives [value], so the loop
        below runs exactly as it did before this feature. */
-    const segs = splitLines(f.value, MAX_TEXT_LINES);
-    for (let pass = 0; pass < 40; pass++) {
+    const segs = splitLines(shown, MAX_TEXT_LINES);
+    if (T.layout && f.fit) {
+      /* One line, as large as fits between the 92 panel and the stamp with
+         its ink, key line and slant (MASTHEAD_GAP clear of each). */
+      lines = [String(shown).replace(/\s*\n\s*/g, ' ')];
+      size = Math.min(size, fitLineToSpan({ text: lines[0], metrics: METRICS[fam] || METRICS.Chewy,
+        span: f.fit.span, rot: f.rot || 0, key: f.fit.key, maxSize: size }));
+    } else for (let pass = 0; pass < 40; pass++) {
       lines = linesFor(segs, f.wrap, (t) => wrap(t, size, a.w * 0.90, measure), MAX_TEXT_LINES);
       const tall = lines.length * size * LINE_HEIGHT > a.h;
       const wide = lines.some((l) => measure(l, size) > a.w * 0.92);
@@ -1328,7 +1359,8 @@ export function initProductBuilder() {
     const lh = size * LINE_HEIGHT, top = a.cy - (lines.length - 1) * lh / 2;
     lines.forEach((ln, i) => {
       /* Explicit baseline, no dominant-baseline anywhere. See baselineEm. */
-      const ts = mk('tspan', { x: a.cx, y: top + i * lh + baselineEm(fam) * size });
+      const ink = f.inkCentre ? lineInk(ln, size, METRICS[fam] || METRICS.Chewy) : null;
+      const ts = mk('tspan', { x: ink ? anchorForInk(ink, a.cx) : a.cx, y: top + i * lh + baselineEm(fam) * size });
       if (f.twoTone && lines.length === 1 && f.colours[1]) {
         const sp = ln.indexOf(' ');
         const a1 = mk('tspan', {}); a1.style.fill = f.colours[0]; a1.textContent = ln.slice(0, sp + 1);
@@ -1338,8 +1370,7 @@ export function initProductBuilder() {
       el.appendChild(ts);
     });
     el.setAttribute('transform', `rotate(${-(f.rot || 0)} ${a.cx} ${a.cy})`);
-    if (T.classic && (f.id === 'title' || f.id === 'issue-date') && nodes.barcode
-      && !(T.movables.barcode.text)) drawBarcode();
+    if (T.layout && f.id === 'title' && nodes.barcode && !(T.movables.barcode.text)) drawBarcode();
     const halo = nodes['h-' + f.id];
     if (halo) {
       halo.textContent = '';
@@ -1353,6 +1384,60 @@ export function initProductBuilder() {
       }
     }
     f.resolved = Math.round(size * 10) / 10; f.lines = lines.length;
+  }
+  /* ---------- the new cover layout's fitted text ---------- */
+  /** What a field shows: the name line as "– Name –", everything else as typed. */
+  const shownValue = (f) => (f.nameLine ? nameLine(f.value) : String(f.value ?? ''));
+  /** A field the customer does not type: the day box shows the issue date's day. */
+  const derivedField = (f) => !!(T && T.layout) && f.dateRole === 'day';
+  /** Write lines already placed (cover-text.js) into a field's text element. */
+  function setPlacedLines(f, size, lines) {
+    const el = nodes['t-' + f.id]; if (!el) return;
+    el.textContent = ''; el.setAttribute('font-size', size);
+    el.removeAttribute('transform');
+    el.style.fill = f.colours[0];
+    el.style.stroke = f.stroke || 'none';
+    el.style.strokeWidth = (f.stroke ? size * SR * 2 * (f.strokeScale || 1) : 0) + 'px';
+    for (const ln of lines) {
+      const ts = mk('tspan', { x: ln.x, y: ln.y });
+      ts.style.fill = f.colours[0]; ts.textContent = ln.text;
+      el.appendChild(ts);
+    }
+    f.resolved = Math.round(size * 10) / 10; f.lines = lines.length;
+  }
+  /** A caption box's inner shape on the canvas: fill 0 is the quote's, fill 1 the name's. */
+  function boxShape(b, which) {
+    const fill = (b.fills || [])[which === 'top' ? 0 : 1];
+    if (!fill) return null;
+    const k = b.scale || 1, x0 = b.x + (b.dx || 0), y0 = b.y + (b.dy || 0);
+    return parsePoly(fill.d).map(([x, y]) => [x0 + x * k, y0 + y * k]);
+  }
+  function layoutShaped(f) {
+    const M = METRICS.Chewy;
+    if (f.dateRole) {
+      /* One fit for both boxes, from the issue date: the day in the first, the
+         month above the year in the second, all three one size. */
+      const src = T.text.find((x) => x.dateRole === 'monthYear');
+      const D = fitDate({
+        parts: dateParts(src ? src.value : ''), box1: DATE_BOXES.day, box2: DATE_BOXES.monthYear, metrics: M,
+        maxSize: DATE_SIZE * Math.min(1, (src && src.sizeScale) || 1),
+      });
+      for (const g of T.text) {
+        if (!g.dateRole) continue;
+        setPlacedLines(g, D.size, (g.dateRole === 'day' ? [D.day] : [D.month, D.year]).filter(Boolean));
+      }
+      if (nodes.barcode && !(T.movables.barcode.text)) drawBarcode();
+      return;
+    }
+    const b = T.boxes.find((x) => x.id === f.boxRef);
+    const poly = b && boxShape(b, f.shapeFit);
+    const value = shownValue(f);
+    const opts = { value, poly, metrics: M, maxLines: f.maxLines || 1, lineHeight: LINE_HEIGHT };
+    let fit = poly ? fitCaption(opts) : null;
+    /* A smaller size asked for is honoured; a bigger one could only touch the lines. */
+    const want = f.sizeScale || 1;
+    if (fit && want < 1) fit = fitCaption({ ...opts, maxSize: fit.size * want }) || fit;
+    setPlacedLines(f, fit ? fit.size : f.fontSize, fit ? fit.lines : []);
   }
   function wrap(text, size, maxw, measure) {
     const words = text.split(/\s+/), lines = []; let cur = '';
@@ -1394,6 +1479,8 @@ export function initProductBuilder() {
     el.addEventListener('pointermove', (e) => {
       if (!d) return;
       f.pos.x = d.ox + (e.clientX - d.px) * d.k; f.pos.y = d.oy + (e.clientY - d.py) * d.k;
+      /* A fitted caption line, once dragged, is laid out where it was put. */
+      if (f.shapeFit) f.free = true;
       layoutText(f);
     });
     const end = () => { d = null; };
@@ -1421,8 +1508,9 @@ export function initProductBuilder() {
    * cut-out goes under all of it.
    */
   function drawClassic() {
-    const parsed = new DOMParser().parseFromString(`<svg xmlns="${SVGNS}">${barMarkup()}</svg>`, 'image/svg+xml');
-    svg.appendChild(document.importNode(parsed.documentElement.firstChild, true));
+    /* The bar, then the 92 panel's run up to the top, both vector. */
+    const parsed = new DOMParser().parseFromString(`<svg xmlns="${SVGNS}">${barMarkup()}${panelExtensionMarkup()}</svg>`, 'image/svg+xml');
+    for (const el of [...parsed.documentElement.childNodes]) svg.appendChild(document.importNode(el, true));
     const part = (name, r, parent = svg) => {
       const im = mk('image', {
         href: PART_HREF(name), x: r.x, y: r.y, width: r.w, height: r.h,
@@ -1529,17 +1617,94 @@ export function initProductBuilder() {
      places against the same faces rather than an estimate. A new photo
      forgets them. */
   let coverHints = null;
+  /** The pieces somebody has dragged: placed where they are, as obstacles. */
+  function keptFurniture(overrides) {
+    const keep = {}, capBox = T.boxes[0];
+    if (T.movables.badge.auto === false && !overrides.badge) keep.badge = { ...T.movables.badge };
+    if (T.movables.barcode.auto === false && !overrides.barcode) keep.barcode = { x: T.movables.barcode.x, y: T.movables.barcode.y };
+    if (capBox && capBox.auto === false && !overrides.caption) keep.caption = { x: capBox.x + capBox.dx, y: capBox.y + capBox.dy };
+    return keep;
+  }
+  /** Move the badge, the barcode and the caption box to where the placement put them. */
+  function applyFurniture(F, overrides) {
+    const capBox = T.boxes[0];
+    if (F.badge && !F.badge.kept) Object.assign(T.movables.badge, { x: F.badge.x, y: F.badge.y, scale: F.badge.scale || 1 }, overrides.badge ? { auto: false } : {});
+    if (F.barcode && !F.barcode.kept) Object.assign(T.movables.barcode, { x: F.barcode.x, y: F.barcode.y }, overrides.barcode ? { auto: false } : {});
+    if (capBox && F.caption && !F.caption.kept) {
+      capBox.dx = F.caption.x - capBox.x; capBox.dy = F.caption.y - capBox.y;
+      if (overrides.caption) capBox.auto = false;
+      redrawBoxes([capBox]);
+    }
+    placeMovables();
+    layoutAllText();
+    refresh();
+  }
+  /** The full-bleed cover's panel, when it holds a picture somebody placed. */
+  const pictureCover = (id) => !!(T && T.layout === FULLBLEED_LAYOUT) && id === T.panels[0].id;
+
+  /**
+   * The full-bleed cover's automatic placement: the picture over the whole
+   * panel with the face below the title (cover-furniture.js placePicture),
+   * the badge, caption box and barcode off the face, and -- unless
+   * opts.colours is false -- the caption boxes and the title coloured from the
+   * two colours that predominate in the picture. Without faces (the customer
+   * builder has no detector) the picture is centred and the furniture keeps
+   * to its corners.
+   */
+  function autoPlacePicture(opts = {}) {
+    const id = T.panels[0].id, s = state.get(id), n = nodes[id];
+    if (opts.faces || opts.overrides) coverHints = { faces: opts.faces || null, overrides: opts.overrides || null };
+    const overrides = opts.overrides || (coverHints && coverHints.overrides) || {};
+    const keep = keptFurniture(overrides);
+    const titlePoly = titleOutline();
+    let decided;
+    if (s && !s.demo && s.el && n) {
+      const faces = Array.isArray(opts.faces) ? opts.faces
+        : (coverHints && Array.isArray(coverHints.faces) ? coverHints.faces : []);
+      const tb = titleBottomFn(titlePoly);
+      const artFixed = opts.art === false ? imageRect(id) : null;
+      decided = planPicture({
+        art: { natW: s.natW, natH: s.natH, faces, panel: n.panel, titleBottomOver: tb.over },
+        titlePoly, overrides, keep, artFixed,
+      });
+      if (!artFixed && decided.art) setArtRect(id, decided.art);
+      if (opts.colours !== false) pictureColours(s);
+    } else {
+      decided = { art: null, furniture: placeFurniture({ grid: null, zones: [], titlePoly, overrides, keep }), adjusted: null };
+    }
+    applyFurniture(decided.furniture, overrides);
+    return decided;
+  }
+  /**
+   * The two colours that predominate in the full-bleed picture: the caption
+   * boxes follow them (regions A and B, as they follow the burst on the
+   * Classic cover) and the title takes the palette colour that stands out
+   * most from both (cover-colours.js chooseTitle, as compose picks it against
+   * a burst). Returns the pair, or null for a picture with no colour to give.
+   */
+  function pictureColours(s) {
+    const top = s && s.el ? sampleColours(s.el, 2) : null;
+    if (!top || !top.length) return null;
+    const pair = [top[0], top[1] || top[0]];
+    artColours[1] = pair[0]; artColours[2] = pair[1];
+    repaintArt();
+    const t = T.text.find((f) => f.id === 'title');
+    if (t) {
+      const c = chooseTitle(pair);
+      t.colours = [c.hex]; t.stroke = c.keyLine;
+      layoutText(t); rail();
+    }
+    return pair;
+  }
+
   function autoPlaceCover(opts = {}) {
-    if (!T || !T.classic) return null;
+    if (!T || !T.layout) return null;
+    if (!T.classic) return autoPlacePicture(opts);
     const id = CUTOUT_PANEL_OF_COVER;
     const s = state.get(id);
     if (opts.faces || opts.overrides) coverHints = { faces: opts.faces || null, overrides: opts.overrides || null };
     const overrides = opts.overrides || (coverHints && coverHints.overrides) || {};
-    const keep = {};
-    const capBox = T.boxes[0];
-    if (T.movables.badge.auto === false && !overrides.badge) keep.badge = { ...T.movables.badge };
-    if (T.movables.barcode.auto === false && !overrides.barcode) keep.barcode = { x: T.movables.barcode.x, y: T.movables.barcode.y };
-    if (capBox && capBox.auto === false && !overrides.caption) keep.caption = { x: capBox.x + capBox.dx, y: capBox.y + capBox.dy };
+    const keep = keptFurniture(overrides);
     const titlePoly = titleOutline();
     let decided = null;
     if (s && !s.demo && bleeds(id) && s.el) {
@@ -1594,17 +1759,7 @@ export function initProductBuilder() {
          furniture still keeps clear of the title and the masthead. */
       decided = { art: null, furniture: placeFurniture({ grid: null, zones: [], titlePoly, overrides, keep }), adjusted: null };
     }
-    const F = decided.furniture;
-    if (F.badge && !F.badge.kept) Object.assign(T.movables.badge, { x: F.badge.x, y: F.badge.y, scale: F.badge.scale || 1 }, overrides.badge ? { auto: false } : {});
-    if (F.barcode && !F.barcode.kept) Object.assign(T.movables.barcode, { x: F.barcode.x, y: F.barcode.y }, overrides.barcode ? { auto: false } : {});
-    if (capBox && F.caption && !F.caption.kept) {
-      capBox.dx = F.caption.x - capBox.x; capBox.dy = F.caption.y - capBox.y;
-      if (overrides.caption) capBox.auto = false;
-      redrawBoxes([capBox]);
-    }
-    placeMovables();
-    layoutAllText();
-    refresh();
+    applyFurniture(decided.furniture, overrides);
     return decided;
   }
 
@@ -2639,6 +2794,8 @@ export function initProductBuilder() {
         try { URL.revokeObjectURL(old); } catch (e) { /* already gone */ }
       }
       layout(id);                      // recomputes s.dpi from the styled pixels
+      /* The styled picture on the full-bleed cover: placed and coloured again. */
+      if (pictureCover(id) && !CUSTOMISE && !ADMIN) { coverHints = null; autoPlaceCover(); }
       drawSlotFlag(id);
       if (selected === id) syncPanel();
       refresh();
@@ -2866,7 +3023,7 @@ export function initProductBuilder() {
     layout(id);
     /* A cut-out arriving (or chosen again) on the Classic cover: size it under
        the title and move the furniture off the face. */
-    if (classicBleed(id) && !CUSTOMISE && !ADMIN) { coverHints = null; autoPlaceCover(); }
+    if ((classicBleed(id) || pictureCover(id)) && !CUSTOMISE && !ADMIN) { coverHints = null; autoPlaceCover(); }
     if (selected === id) syncPanel();
     refresh();
   }
@@ -3299,7 +3456,7 @@ export function initProductBuilder() {
       if (n.num) n.num.setAttribute('opacity', 0); n.hit.classList.add('filled');
       if (n.plate) n.plate.setAttribute('opacity', 0);
       layout(id);
-      if (MODE === 'studio' && classicBleed(id)) { coverHints = null; autoPlaceCover(); }
+      if ((MODE === 'studio' && classicBleed(id)) || (pictureCover(id) && !CUSTOMISE && !ADMIN)) { coverHints = null; autoPlaceCover(); }
       select(id); refresh(); palette(probe);
       /* One step for "a photograph went in", taken against how the design
          looked before it did. */
@@ -3675,6 +3832,7 @@ export function initProductBuilder() {
         rot: num(f.rot, 0),
         pos: f.pos ? { x: f.pos.x, y: f.pos.y } : null,
         linked: f.linked !== false,
+        free: !!f.free,
       })),
       boxes: (T.boxes || []).map((b) => ({
         id: b.id, dx: num(b.dx), dy: num(b.dy),
@@ -3735,7 +3893,7 @@ export function initProductBuilder() {
         f.value = t.value;
         if (t.colours) f.colours = t.colours.slice();
         f.stroke = t.stroke; f.strokeScale = t.strokeScale; f.sizeScale = t.sizeScale;
-        f.rot = t.rot; f.linked = t.linked;
+        f.rot = t.rot; f.linked = t.linked; f.free = !!t.free;
         if (t.pos) f.pos = { x: t.pos.x, y: t.pos.y };
       }
       for (const b of snap.boxes) {
@@ -3744,7 +3902,7 @@ export function initProductBuilder() {
         if (b.fillColour) box.fillColour = b.fillColour;
         if (b.shadowColour) box.shadowColour = b.shadowColour;
         restoreBoxFills(box, b.fills);
-        if (T.classic) box.auto = b.auto !== false;
+        if (T.layout) box.auto = b.auto !== false;
       }
       if (snap.movables && T.movables) T.movables = clone(snap.movables);
 
@@ -4487,7 +4645,7 @@ export function initProductBuilder() {
 
   function rail() {
     const tb = $('textFields'); tb.innerHTML = '';
-    const editable = T.text.filter((f) => !locked(f));
+    const editable = T.text.filter((f) => !locked(f) && !derivedField(f));
     $('textBox').hidden = !editable.length;
     editable.forEach((f) => {
       const w = document.createElement('div'); w.className = 'b-fld';
@@ -4726,6 +4884,17 @@ export function initProductBuilder() {
   });
   $('sampleArt').addEventListener('click', () => {
     if (HIDDEN.sampleColours) return;   // no customer photo in this mode
+    /* The full-bleed cover has no burst: its caption boxes and title take the
+       picture's two predominant colours, and the furniture goes off the face again. */
+    if (pictureCover(T.panels[0].id)) {
+      const sp = state.get(T.panels[0].id);
+      if (!sp || sp.demo) return;
+      const pair = pictureColours(sp);
+      const h = $('tintHint');
+      if (h) h.textContent = pair ? 'Colours taken from your photo.' : 'That picture has no colours to take.';
+      if (!CUSTOMISE && !ADMIN) autoPlaceCover({ art: false, colours: false });
+      return;
+    }
     const s = state.get(T.panels[0].id); if (!s || !nodes.borderRects) return;
     /* Sample what is actually shown, which on a cover set to Cutout is the
        cut-out PNG rather than the photograph behind it. */
@@ -5105,8 +5274,8 @@ export function initProductBuilder() {
       /* The Classic layout's own pieces: which layout this is, where the badge
          and the barcode went, whether each still places itself, and what the
          barcode says. */
-      ...(T.classic ? {
-        layout: CLASSIC_LAYOUT,
+      ...(T.layout ? {
+        layout: T.layout,
         furniture: {
           badge: { x: Math.round(T.movables.badge.x), y: Math.round(T.movables.badge.y), scale: +(T.movables.badge.scale || 1).toFixed(3), auto: T.movables.badge.auto !== false },
           barcode: { x: Math.round(T.movables.barcode.x), y: Math.round(T.movables.barcode.y), auto: T.movables.barcode.auto !== false, text: T.movables.barcode.text || null, encoded: barcodeValue() },
@@ -5121,6 +5290,8 @@ export function initProductBuilder() {
            while being drawn, and then came back not carrying them, would look
            like the link itself was broken. */
         movesWithBox: fieldMovesWithBox(f),
+        /* A caption line somebody has dragged off its fitted place. */
+        ...(f.free ? { free: true } : {}),
         offset: { x: Math.round(f.dx), y: Math.round(f.dy) },
         /* Where the field ACTUALLY sits, which offset above has not described
            since Move text started writing f.pos instead of f.dx. Recorded so a
@@ -6475,7 +6646,7 @@ export function initProductBuilder() {
     /* A Classic design drawn on the older overlay layout carries positions
        for that layout. Its words and colours come back; its positions do not,
        so the fields sit where this layout puts them. */
-    const samePlaces = !T.classic || r.layout === CLASSIC_LAYOUT;
+    const samePlaces = !T.layout || r.layout === T.layout;
     for (const t of r.text || []) {
       const f = T.text.find((x) => x.id === t.id);
       if (!f) continue;
@@ -6489,9 +6660,10 @@ export function initProductBuilder() {
          carried positions has its fields where the template puts them, which
          is where they were drawn. */
       if (samePlaces && t.pos && Number.isFinite(t.pos.x) && Number.isFinite(t.pos.y)) f.pos = { x: t.pos.x, y: t.pos.y };
+      f.free = samePlaces && t.free === true;
       applyFieldMovesWithBox(f, t.movesWithBox);
     }
-    if (T.classic && samePlaces && r.furniture) {
+    if (T.layout && samePlaces && r.furniture) {
       const F = r.furniture, fin = (v) => Number.isFinite(v);
       if (F.badge && fin(F.badge.x) && fin(F.badge.y)) {
         Object.assign(T.movables.badge, { x: F.badge.x, y: F.badge.y, scale: fin(F.badge.scale) ? F.badge.scale : 1, auto: F.badge.auto !== false });
@@ -7116,6 +7288,33 @@ export function initProductBuilder() {
             panel: panelRectOf(panelId), image: imageRect(panelId),
           };
         }
+        /* The full-bleed cover: the picture over the whole panel with the face
+           below the title, the furniture off the face, the caption boxes and
+           the title coloured from the picture (cover-furniture.js planPicture). */
+        if (T.layout === FULLBLEED_LAYOUT && ('faces' in opts || 'face' in opts)) {
+          const faces = Array.isArray(opts.faces) ? opts.faces : (opts.face ? [opts.face] : []);
+          if (overridden) {
+            s.zoom = Math.max(1, Math.min(maxZoomFor(panelId), zoomIn ?? 1));
+            s.ox = oxIn ?? 0; s.oy = oyIn ?? 0;
+            layout(panelId);
+          }
+          const decided = autoPlaceCover({ faces, overrides: opts.furniture || {}, ...(overridden ? { art: false } : {}) });
+          const art = decided && decided.art;
+          return {
+            zoom: s.zoom, offsetX: s.ox, offsetY: s.oy,
+            status: overridden ? 'override' : (art && art.ok === false ? 'needs-placement' : 'auto'),
+            reason: art && art.ok === false ? art.reason : null,
+            faces: art && art.faces != null ? art.faces : faces.length,
+            artScale: art && art.scale ? +art.scale.toFixed(3) : null,
+            adjusted: null,
+            furniture: this.coverLayout().furniture,
+            needsPlacement: decided ? decided.furniture.needsPlacement : [],
+            placementReasons: decided ? decided.furniture.reasons : {},
+            warnings: decided ? decided.furniture.warnings : [],
+            colours: artColours.slice(1, 3),
+            panel: panelRectOf(panelId), image: imageRect(panelId),
+          };
+        }
         let fit = null, bounds = null, decision = null;
         if (bleeds(panelId)) {
           /* Measured on a copy no more than 1200px on its long side: plenty
@@ -7190,7 +7389,10 @@ export function initProductBuilder() {
 
       /** Type into each field's own textarea. An empty string empties it. */
       setText(values) {
-        const entries = Object.entries(values || {});
+        /* The day box is not typed: it shows the issue date's day. A sheet that
+           still carries an issue number has it ignored, not refused. */
+        const entries = Object.entries(values || {})
+          .filter(([id]) => !T.text.some((f) => f.id === id && derivedField(f)));
         const absent = entries.map(([id]) => id).filter((id) => !$(`tx-${id}`));
         if (absent.length) throw new Error(`No editable text field ${absent.join(', ')} on ${TK}`);
         for (const [id, value] of entries) {
@@ -7231,7 +7433,7 @@ export function initProductBuilder() {
        * whether each still places itself, and what the barcode says.
        */
       coverLayout() {
-        if (!T.classic) throw new Error(`Template ${TK} is not the Classic cover`);
+        if (!T.layout) throw new Error(`Template ${TK} has no cover layout`);
         const M = T.movables, b = T.boxes[0];
         return {
           furniture: {
@@ -7248,14 +7450,14 @@ export function initProductBuilder() {
 
       /** Place the furniture again, overrides first ({badge: {x, y, scale}, caption: {x, y}, barcode: {x, y}}). */
       placeFurniture(overrides = {}) {
-        const d = autoPlaceCover({ overrides, art: false });
-        if (!d) throw new Error(`Template ${TK} is not the Classic cover`);
+        const d = autoPlaceCover({ overrides, art: false, colours: false });
+        if (!d) throw new Error(`Template ${TK} has no cover layout`);
         return { ...this.coverLayout(), needsPlacement: d.furniture.needsPlacement, placementReasons: d.furniture.reasons, warnings: d.furniture.warnings };
       },
 
       /** What the barcode encodes; empty or null goes back to CSC-<title>-<issue date>. */
       setBarcode(text) {
-        if (!T.classic) throw new Error(`Template ${TK} is not the Classic cover`);
+        if (!T.layout) throw new Error(`Template ${TK} has no cover layout`);
         T.movables.barcode.text = text ? cleanB(text) : null;
         drawBarcode();
         return barcodeValue();

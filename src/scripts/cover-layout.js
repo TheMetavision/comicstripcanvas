@@ -38,6 +38,7 @@
  */
 import { geom, faceBox } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
+import { CAPTION_KEY } from './cover-text.js';
 
 export const COVER_CANVAS = Object.freeze({ width: 4200, height: 5800 });
 
@@ -93,6 +94,33 @@ export const PANEL_RECT = Object.freeze(placed(PART_SOURCE.panel, PANEL_DX));
 export const STAMP_RECT = Object.freeze(placed(PART_SOURCE.stamp, STAMP_DX));
 /** The stamp's own left edge (the crop starts a few pixels before it). */
 export const STAMP_LEFT = mastX(PART_SOURCE.stamp.visibleLeft) + STAMP_DX;
+
+/**
+ * The 92 panel runs to the top of the page and on into the wrap, as the bar
+ * does at the sides. The panel part starts at the old overlay's top edge
+ * (raw y 455), cut flat there, so above it the panel is continued in vector:
+ * its black left border, its red, its black right border (with the panel's
+ * drop shadow), at exactly the columns the part's top row has them -- measured
+ * off overlay-print.png: black from the crop's left edge to raw x 575.5, red to
+ * 1033.5, black to 1069. It is drawn under the part and overlaps it by
+ * PANEL_EXTENSION.overlap, so no seam can show where they meet.
+ */
+export const PANEL_EXTENSION_RAW = Object.freeze({ redFrom: 575.5, redTo: 1033.5, blackTo: 1069 });
+export const PANEL_EXTENSION = Object.freeze((() => {
+  const X = (raw) => mastX(raw) + PANEL_DX;
+  return {
+    x0: PANEL_RECT.x, redX0: X(PANEL_EXTENSION_RAW.redFrom), redX1: X(PANEL_EXTENSION_RAW.redTo), x1: X(PANEL_EXTENSION_RAW.blackTo),
+    /* Past the deepest top wrap any size can have, like BAR_SPAN at the sides. */
+    top: -1700, bottom: PANEL_RECT.y + 6, overlap: 6,
+    red: '#ED2128', black: '#040707',
+  };
+})());
+/** The extension as SVG markup: data-role="panel-extension". */
+export function panelExtensionMarkup() {
+  const e = PANEL_EXTENSION, r = (v) => Math.round(v * 10) / 10, h = r(e.bottom - e.top);
+  return `<g data-role="panel-extension"><rect x="${r(e.x0)}" y="${e.top}" width="${r(e.x1 - e.x0)}" height="${h}" fill="${e.black}"/>`
+    + `<rect x="${r(e.redX0)}" y="${e.top}" width="${r(e.redX1 - e.redX0)}" height="${h}" fill="${e.red}"/></g>`;
+}
 
 /**
  * The bar's edges in the old overlay's pixels, y = a + b * x, fitted to the
@@ -168,18 +196,34 @@ const FIELD_PIECE = Object.freeze({
 });
 
 /**
- * The masthead words' box: on the bar, between the panel and the stamp, its
- * centre on the bar's centre line there.
+ * The masthead words' box: on the bar, between the panel and the stamp.
+ *
+ * Across: the words' INK, white key line and slant included, keeps
+ * MASTHEAD_GAP from the 92 panel's right edge and from the stamp's left edge,
+ * and is centred between them; the size shrinks below the masthead's own
+ * (`fit`, done by the builder with cover-text.js fitLineToSpan) rather than
+ * overlap either.
+ * Down: on the bar's centre line there, then MASTHEAD_DROP lower -- the words
+ * measured high in the bar (Chewy's capitals sit above the em's centre).
  */
-export const MASTHEAD_GAP = 40;
-function mastheadWords(f) {
+export const MASTHEAD_GAP = 30;
+export const MASTHEAD_DROP = 27;
+/** EXCLUSIVE COLLECTORS EDITION's white key line: 23% of the font size, the full stroke width. */
+export const MASTHEAD_KEY = 0.23;
+export function mastheadSpan() {
   const x0 = PANEL_RECT.x + PANEL_RECT.w + MASTHEAD_GAP;
   const x1 = STAMP_LEFT - MASTHEAD_GAP;
-  const cx = (x0 + x1) / 2;
-  const mid = (mastY(lineAt(BAR_RAW.blueTop, rawX(cx))) + mastY(lineAt(BAR_RAW.blueBottom, rawX(cx)))) / 2;
+  return { x0, x1, w: x1 - x0, cx: (x0 + x1) / 2 };
+}
+/** The bar's centre line (between the blue's top and bottom edges) at x. */
+export function barMidAt(x) {
+  return (mastY(lineAt(BAR_RAW.blueTop, rawX(x))) + mastY(lineAt(BAR_RAW.blueBottom, rawX(x)))) / 2;
+}
+function mastheadWords(f) {
+  const sp = mastheadSpan();
   return {
-    ...f, cx, cy: mid, boxW: x1 - x0, boxH: f.boxH * MAST_K, fontSize: f.fontSize * MAST_K,
-    strokeScale: MASTHEAD_KEY_SCALE,
+    ...f, cx: sp.cx, cy: barMidAt(sp.cx) + MASTHEAD_DROP, boxW: sp.w, boxH: f.boxH * MAST_K, fontSize: f.fontSize * MAST_K,
+    strokeScale: MASTHEAD_KEY_SCALE, inkCentre: true, fit: { span: sp.w, key: MASTHEAD_KEY },
   };
 }
 
@@ -208,8 +252,30 @@ export function titleField(f) {
   };
 }
 
-/** EXCLUSIVE COLLECTORS EDITION's white key line: 23% of the font size, as a key-line scale (SR 0.065 x 2). */
+/** The same key line as a key-line scale (the builder's stroke is SR 0.065 x 2 x scale). */
 export const MASTHEAD_KEY_SCALE = 0.23 / (0.065 * 2);
+
+/* ------------------------------------------------------------ date boxes */
+
+/**
+ * The two white boxes under the 92 panel, in the old overlay's pixels,
+ * measured off overlay-print.png: the first box's white area (left border
+ * x 582.5, the divider's left edge running from 787.3 at its top to 746.9 at
+ * its bottom), and the second's (the divider's right edge 811.5 -> 762.1, the
+ * right border 1038.5 -> 1040). Both tops slope down to the left.
+ */
+export const DATE_BOX_RAW = Object.freeze({
+  day: Object.freeze([[582.5, 1282.2], [787.3, 1275.2], [746.9, 1572.0], [582.5, 1573.0]]),
+  monthYear: Object.freeze([[811.5, 1273.4], [1038.5, 1263.6], [1040.0, 1567.0], [762.1, 1570.5]]),
+});
+const onPanel = ([x, y]) => [mastX(x) + PANEL_DX, mastY(y)];
+/** The date boxes' white areas on the canvas (they ride the 92 panel). */
+export const DATE_BOXES = Object.freeze({
+  day: Object.freeze(DATE_BOX_RAW.day.map(onPanel)),
+  monthYear: Object.freeze(DATE_BOX_RAW.monthYear.map(onPanel)),
+});
+/** Which piece of the issue date each date field shows. */
+export const DATE_ROLE = Object.freeze({ 'issue-number': 'day', 'issue-date': 'monthYear' });
 
 /**
  * The Classic cover's text fields from cover_fields.json (old-overlay units):
@@ -220,6 +286,23 @@ export function classicFields(fields) {
   return fields.map((f) => {
     if (f.id === 'title') return titleField(f);
     if (f.id === 'masthead') return mastheadWords(f);
+    if (DATE_ROLE[f.id]) {
+      const b = DATE_BOXES[DATE_ROLE[f.id]], xs = b.map((p) => p[0]), ys = b.map((p) => p[1]);
+      return {
+        ...f, dateRole: DATE_ROLE[f.id], wrap: false,
+        cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2,
+        boxW: Math.max(...xs) - Math.min(...xs), boxH: Math.max(...ys) - Math.min(...ys), fontSize: 121,
+      };
+    }
+    /* Both caption lines white with a black key line, fitted to their box's
+       inner shape (cover-text.js fitCaption); the name line as "– Name –". */
+    if (f.id === 'caption-1' || f.id === 'caption-2') {
+      return {
+        ...f, colours: ['#FFFFFF'], stroke: '#000000', strokeScale: CAPTION_KEY / (0.065 * 2),
+        shapeFit: f.id === 'caption-1' ? 'top' : 'bottom', maxLines: f.id === 'caption-1' ? 2 : 1,
+        ...(f.id === 'caption-2' ? { nameLine: true } : {}),
+      };
+    }
     const piece = FIELD_PIECE[f.id];
     if (piece) {
       const dx = piece === 'panel' ? PANEL_DX : STAMP_DX;
@@ -238,16 +321,16 @@ export function classicFields(fields) {
 export const BADGE = Object.freeze({ w: PART_SOURCE.badge.w, h: PART_SOURCE.badge.h, minScale: 0.75, maxScale: 1 });
 /** The barcode's white box: the old one plus 56 units of white on the left. */
 export const BARCODE = Object.freeze({ w: 441, h: 756 });
-/** The caption box at the size cover_boxes.json draws it. */
-export const CAPTION = Object.freeze({ w: 1843, h: 464 });
+/** The caption box at the size cover_boxes.json draws it (the name box 60 taller than the old 464). */
+export const CAPTION = Object.freeze({ w: 1843, h: 524 });
 
 /**
  * Where the three go when there is nothing to place them against (the empty
- * template, a full picture): the mock-up's Del Boy positions, held inside the
- * safe margin.
+ * template): the mock-up's positions, held inside the safe margin -- the
+ * badge low on the left above the caption, the barcode on the right.
  */
 export const FURNITURE_DEFAULT = Object.freeze({
-  badge: Object.freeze({ x: SAFE.left, y: 3962, scale: 0.9 }),
+  badge: Object.freeze({ x: SAFE.left, y: 4284, scale: 0.82 }),
   caption: Object.freeze({ x: SAFE.left, y: SAFE.bottom - CAPTION.h }),
   barcode: Object.freeze({ x: SAFE.right - BARCODE.w, y: 4900 }),
 });

@@ -20,11 +20,18 @@ import {
   COVER_CANVAS, TRIM, SAFE, SAFE_MARGIN, MAST_K, mastX, mastY, PART_SOURCE, PANEL_RECT, STAMP_RECT, STAMP_LEFT,
   barPolygons, barMarkup, BAR_SPAN, LOGO_RECT, LOGO_ASPECT, LOGO_MARGIN, TITLE, TITLE_OUTLINE, titleField,
   classicFields, MASTHEAD_KEY_SCALE, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
+  PANEL_EXTENSION, panelExtensionMarkup, MASTHEAD_GAP, MASTHEAD_DROP, MASTHEAD_KEY, mastheadSpan, barMidAt,
+  DATE_BOXES, DATE_ROLE,
 } from '../../src/scripts/cover-layout.js';
 import {
-  placeArt, placeFurniture, planCover, faceZone, faceZonesOnCanvas, realFaces, gridOf, estimateFace,
-  FACE_SPAN, FACE_GAP, FACE_MARGIN, STEP, GAP,
+  placeArt, placeFurniture, planCover, planPicture, faceZone, faceZonesOnCanvas, realFaces, gridOf, estimateFace,
+  rectHitsPoly, rectPolyDistance, FACE_SPAN, FACE_GAP, FACE_MARGIN, STEP, GAP,
 } from '../../src/scripts/cover-furniture.js';
+import {
+  nameLine, NAME_DASH, dateParts, todayIssueDate, lineInk, anchorForInk, parsePoly, rectClearance, spanAt,
+  fitCaption, fitDate, fitLineToSpan, CAPTION_GAP, CAPTION_KEY, DATE_MARGIN, DATE_SIZE, pointInPoly,
+} from '../../src/scripts/cover-text.js';
+import { chooseTitle, COMIC_PALETTE } from '../../src/scripts/cover-colours.js';
 import {
   encodeB, symbolsB, decodeScanline, barcodeMarkup, barcodeText, ddmmyy, cleanB, QUIET, PATTERNS,
 } from '../../src/scripts/barcode128.js';
@@ -118,7 +125,7 @@ say('\n2. EXCLUSIVE COLLECTORS EDITION: scaled, on the bar, a 23% white key line
   ok(m.cx - m.boxW / 2 >= PANEL_RECT.x + PANEL_RECT.w && m.cx + m.boxW / 2 <= STAMP_LEFT, 'its box is between the 92 panel and the stamp');
   const bar = barPolygons();
   ok(m.cy > bar.blue[0][1] - 400 && m.cy < bar.bottomAt(m.cx), 'centred on the bar', r1(m.cy));
-  for (const id of ['page-count', 'issue-number', 'issue-date']) {
+  for (const id of ['page-count']) {
     const f = F.find((x) => x.id === id), r = COVER_FIELDS.find((x) => x.id === id);
     const dx = f.cx - mastX(r.cx);
     ok(near(f.fontSize, r.fontSize * MAST_K, 0.01) && near(f.cy, mastY(r.cy), 0.01) && near(dx, PANEL_RECT.x - mastX(PART_SOURCE.panel.x), 0.01),
@@ -285,10 +292,14 @@ say('\n6. the badge, caption and barcode: off the face, inside the margin, apart
   };
   const all = ['badge', 'caption', 'barcode'].map(rect);
   ok(F.needsPlacement.length === 0, 'all three placed', JSON.stringify(all.map((r) => [r.id, Math.round(r.x), Math.round(r.y)])));
-  const hard = zones[0].hard[0];
+  const hard = zones[0].box, facePoly = zones[0].face;
   ok(near(hard.x, face.x - FACE_MARGIN, 0.5) && near(hard.y, face.y + (2300 - face.y) - 0.04 * face.h - FACE_MARGIN, 0.5),
     'the face box is eyes to chin plus 3% of the cover\'s width', `${r1(hard.x)},${r1(hard.y)} ${r1(hard.w)}x${r1(hard.h)}`);
-  ok(all.every((r) => !overlaps(r, hard)), 'none over the face box');
+  const fys = facePoly.map((p) => p[1]);
+  ok(near(Math.min(...fys), hard.y + FACE_MARGIN, 1) && near(Math.max(...fys), face.y + face.h, 1),
+    'the protected face is the ellipse in the face box, from the eye line round the chin');
+  ok(all.every((r) => rectPolyDistance(r, facePoly) >= FACE_MARGIN - 0.5), 'none within the margin of the face',
+    all.map((r) => `${r.id} ${Math.round(rectPolyDistance(r, facePoly))}`).join(', '));
   ok(all.every((r) => inside(r, SAFE)), 'all at least 100 inside the trim');
   ok(!overlaps(all[0], all[1], GAP - 0.01) && !overlaps(all[0], all[2], GAP - 0.01) && !overlaps(all[1], all[2], GAP - 0.01), 'none overlapping another');
   const tr = (() => { const xs = TITLE_POLY.map((p) => p.x), ys = TITLE_POLY.map((p) => p.y); return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }; })();
@@ -327,9 +338,13 @@ say('\n6. the badge, caption and barcode: off the face, inside the margin, apart
   /* Art and furniture together: the art is lifted only when the furniture needs it. */
   const plan = planCover({
     art: artArgs({ natW: 3000, natH: 4500, bounds: { x0: 150, y0: 40, x1: 2850, y1: 4499, headCx: 1500 },
-      faces: [{ x: 600, y: 1100, w: 1880, h: 2400 }], cut: { bottom: true, left: false, right: false, top: false } }),
+      /* 2300 tall, not 2400: with the name box 60 taller, a face whose chin
+         sits at the photo's very bottom leaves no room for the caption even
+         lifted the full LIFT_MAX (that case is NEEDS PLACEMENT, rightly). */
+      faces: [{ x: 600, y: 1100, w: 1880, h: 2300 }], cut: { bottom: true, left: false, right: false, top: false } }),
     gridFor: () => grid, titlePoly: TITLE_POLY,
   });
+  if (!(plan.art.ok && plan.furniture.needsPlacement.length === 0)) say('    ' + JSON.stringify({ art: plan.art.ok, reason: plan.art.reason, need: plan.furniture.needsPlacement, why: plan.furniture.reasons }));
   ok(plan.art.ok && plan.furniture.needsPlacement.length === 0, 'planCover: art and furniture both placed', plan.adjusted ? JSON.stringify(plan.adjusted) : 'no adjustment needed');
   /* The customer builder has no detector: the face is estimated from the cut-out's shape. */
   const est = estimateFace({ data: subject(2100, 1700, 1100, 3900).data, cols, rows });
@@ -377,6 +392,214 @@ say('\n7. the barcode: Code 128 set B, unique per cover, scans at the smallest p
   ok(/data-role="barcode-bars"/.test(markup) && /<text[^>]*data-role="barcode-text"[^>]*>CSC-DELBOY-080981</.test(markup) && /\{\{PART:barcode-label\}\}/.test(markup),
     'the box carries vector bars, the text printed beside them and the DIRECT EDITION label');
   ok(!/EAN|UPC/i.test(markup), 'no EAN or UPC anywhere');
+}
+
+/* ───────────────────────────────────────────── 8. the 92 panel runs up into the wrap */
+say('\n8. the 92 panel: its red and black borders run up past the top trim, no gap, not moved');
+{
+  const E = PANEL_EXTENSION;
+  ok(near(E.x0, PANEL_RECT.x, 0.01) && E.x1 <= PANEL_RECT.x + PANEL_RECT.w + 0.01, 'the extension is the panel\'s own width, where the panel is', `${r1(E.x0)}..${r1(E.x1)}`);
+  ok(E.x0 >= SAFE.left - 0.01, 'inside the safe margin');
+  let deepest = 0;
+  for (const z of builderSizes('portrait')) deepest = Math.max(deepest, geom(COVER_CANVAS, { w: z.w, h: z.h }, 'fill', WRAP.gallery).dy);
+  ok(E.top <= -deepest && E.top < TRIM.top, 'it starts past the deepest top wrap any size has', `top ${E.top}, wrap ${r1(-deepest)}`);
+  ok(E.bottom > PANEL_RECT.y, 'and runs under the panel part (overlapping it), so no seam', `bottom ${E.bottom}, part top ${r1(PANEL_RECT.y)}`);
+  ok(/data-role="panel-extension"/.test(panelExtensionMarkup()), 'drawn as vector');
+  /* Rendered over magenta with the bar and the panel part as the builder draws them. */
+  const top = -400, H = PANEL_RECT.y + 400 - top;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ${top} 1400 ${H}" width="700" height="${H / 2}">`
+    + `<rect x="0" y="${top}" width="1400" height="${H}" fill="#FF00FF"/>${barMarkup()}${panelExtensionMarkup()}`
+    + `<image href="${uri(pub(PART_FILES.panel))}" x="${PANEL_RECT.x}" y="${PANEL_RECT.y}" width="${PANEL_RECT.w}" height="${PANEL_RECT.h}" preserveAspectRatio="none"/></svg>`;
+  const { data, info } = await render(svg, 700);
+  const px = (x, y) => { const i = (Math.round((y - top) / 2) * info.width + Math.round(x / 2)) * 3; return [data[i], data[i + 1], data[i + 2]]; };
+  const magenta = ([r, g, b]) => r > 200 && g < 80 && b > 200;
+  const cols = { black: (E.x0 + E.redX0) / 2, red: (E.redX0 + E.redX1) / 2, right: (E.redX1 + E.x1) / 2 };
+  const gaps = [];
+  for (const [k, x] of Object.entries(cols)) for (let y = top + 4; y < PANEL_RECT.y + 200; y += 4) if (magenta(px(x, y))) { gaps.push(`${k}@${y}`); break; }
+  ok(gaps.length === 0, 'rendered: the black, red and black columns are unbroken from above the trim into the panel', gaps.join(', ') || 'unbroken');
+  const red = px(cols.red, -200);
+  ok(red[0] > 200 && red[1] < 80 && red[2] < 80, 'and the middle is the panel\'s red', red.join(','));
+}
+
+/* ───────────────────────────────────────────── 9. masthead words */
+say('\n9. EXCLUSIVE COLLECTORS EDITION: centred in the blue bar, between the panel and the stamp');
+{
+  const F = classicFields(COVER_FIELDS), m = F.find((f) => f.id === 'masthead');
+  const sp = mastheadSpan();
+  ok(near(m.cy, barMidAt(sp.cx) + MASTHEAD_DROP, 0.01) && MASTHEAD_DROP === 27, 'its centre is 27 lower than the bar\'s centre line', r1(m.cy));
+  ok(m.inkCentre && m.fit && near(m.fit.key, MASTHEAD_KEY, 1e-9), 'centred on its ink, fitted with its key line');
+  const size = fitLineToSpan({ text: m.value, metrics: METRICS.Chewy, span: sp.w, rot: m.rot || 0, key: MASTHEAD_KEY, maxSize: m.fontSize });
+  const ink = lineInk(m.value, size, METRICS.Chewy), x = anchorForInk(ink, sp.cx);
+  const left = x - ink.adv / 2 + ink.x0 - MASTHEAD_KEY * size / 2, right = x - ink.adv / 2 + ink.x1 + MASTHEAD_KEY * size / 2;
+  ok(left >= PANEL_RECT.x + PANEL_RECT.w + 10 && right <= STAMP_LEFT - 10, 'ink and key line clear of the panel and the stamp, a small gap each side',
+    `${r1(left - PANEL_RECT.x - PANEL_RECT.w)} and ${r1(STAMP_LEFT - right)} clear at ${r1(size)}`);
+  const longer = fitLineToSpan({ text: m.value + ' EXTRA', metrics: METRICS.Chewy, span: sp.w, key: MASTHEAD_KEY, maxSize: m.fontSize });
+  ok(longer < size, 'longer words shrink rather than overlap', `${r1(longer)} < ${r1(size)}`);
+}
+
+/* ───────────────────────────────────────────── 10. date boxes */
+say('\n10. date boxes: the day, then the month over the year, one size, from the issue date');
+{
+  ok(JSON.stringify(dateParts('8 SEP 1981')) === '{"day":"8","month":"SEP","year":"1981"}', '8 SEP 1981 → 8 / SEP / 1981');
+  ok(dateParts('1981-09-08').day === '8' && dateParts('08/09/1981').month === 'SEP' && dateParts('14 February 2026').month === 'FEB',
+    'ISO, day-first and spelled-out months; no leading zero');
+  ok(dateParts('OCT 2019').day === '' && dateParts('OCT 2019').year === '2019', 'a day-less date leaves the day box empty');
+  ok(/^\d{1,2} [A-Z]{3} \d{4}$/.test(todayIssueDate()), 'a new cover\'s issue date is today', todayIssueDate());
+  const F = classicFields(COVER_FIELDS);
+  ok(F.find((f) => f.id === 'issue-number').dateRole === 'day' && F.find((f) => f.id === 'issue-date').dateRole === 'monthYear',
+    'issue-number is the day box, issue-date the month/year box');
+  for (const v of ['8 SEP 1981', '15 OCT 1989', '28 NOV 2026', '1 MAY 2000']) {
+    const D = fitDate({ parts: dateParts(v), box1: DATE_BOXES.day, box2: DATE_BOXES.monthYear, metrics: METRICS.Chewy, maxSize: DATE_SIZE });
+    const pieces = [D.day, D.month, D.year];
+    ok(pieces.every(Boolean) && D.size <= DATE_SIZE && D.size >= DATE_SIZE * 0.85 && !pieces.some((p) => p.text === '31'),
+      `${v}: three pieces at one size (about 121), no hard-coded 31`, `${pieces.map((p) => p.text).join(' / ')} @${D.size}`);
+    const clear = [[D.day, DATE_BOXES.day], [D.month, DATE_BOXES.monthYear], [D.year, DATE_BOXES.monthYear]]
+      .map(([p, b]) => rectClearance(p.ink, b));
+    ok(clear.every((c) => c >= DATE_MARGIN - 0.5), `${v}: each at least 25 from the divider and the border`, clear.map(r1).join(', '));
+    const rowCentre = (p) => { const h = spanAt(p === D.day ? DATE_BOXES.day : DATE_BOXES.monthYear, p.cy); return (h[0] + h[1]) / 2; };
+    ok(pieces.every((p) => near((p.ink.x0 + p.ink.x1) / 2, rowCentre(p), 1)), `${v}: each centred on its own row`);
+    ok(D.month.ink.y1 <= D.year.ink.y0 && D.year.cx < D.month.cx - 8, `${v}: the month above the year, the year further left (the slant)`, r1(D.month.cx - D.year.cx));
+  }
+}
+
+/* ───────────────────────────────────────────── 11. the caption */
+say('\n11. the caption: "– Name –", white with a black key line, fitted to the box\'s inner shape');
+{
+  ok(nameLine('Del Boy') === `${NAME_DASH} Del Boy ${NAME_DASH}` && NAME_DASH === '\u2013', '"Del Boy" → "– Del Boy –" (en dashes)');
+  const doubled = ['- Teddy -', '\u2014Teddy\u2014', '\u2013 Teddy \u2013', '\uFFFD Teddy \uFFFD', ' -- Teddy'].map(nameLine);
+  ok(doubled.every((v) => v === '\u2013 Teddy \u2013'), 'existing dashes, em dashes and mis-read dashes are stripped first: never doubled', doubled.join(' | '));
+  ok(nameLine('') === '' && nameLine(' - ') === '', 'no name, no dashes');
+  const F = classicFields(COVER_FIELDS);
+  for (const id of ['caption-1', 'caption-2']) {
+    const f = F.find((x) => x.id === id);
+    ok(f.colours[0] === '#FFFFFF' && f.stroke === '#000000' && near(0.065 * 2 * f.strokeScale, CAPTION_KEY, 1e-9) && CAPTION_KEY >= 0.10 && CAPTION_KEY <= 0.12,
+      `${id}: white, a black key line 11% of the size`);
+  }
+  ok(F.find((x) => x.id === 'caption-2').nameLine && F.find((x) => x.id === 'caption-2').maxLines === 1 && F.find((x) => x.id === 'caption-1').maxLines === 2,
+    'the quote may take two lines, the name one');
+  const B = JSON.parse(fs.readFileSync(path.join(REPO, 'src/data/builder/cover_boxes.json'), 'utf8'))[0];
+  ok(B.height === CAPTION.h && CAPTION.h === 524, 'the name box is 60 taller (464 → 524)');
+  const X = FURNITURE_DEFAULT.caption.x, Y = FURNITURE_DEFAULT.caption.y;
+  const shape = (i) => parsePoly(B.fills[i].d).map(([x, y]) => [X + x, Y + y]);
+  const L = 1.16;
+  const cases = [
+    ['This time next year we\'ll be millionaires!', '\u2014 Del Boy', 95, 122],
+    ['Mr & Mrs Taylor', 'Olivia & Sam', 136, 147],
+    ['New best friend!', 'Teddy', 178, 122],
+    ['Hello, world!', 'Noah', 168, 164],
+  ];
+  const fitted = [];
+  for (const [quote, name, qWant, nWant] of cases) {
+    const q = fitCaption({ value: quote, poly: shape(0), metrics: METRICS.Chewy, maxLines: 2, lineHeight: L });
+    const n = fitCaption({ value: nameLine(name), poly: shape(1), metrics: METRICS.Chewy, maxLines: 1, lineHeight: L });
+    fitted.push([q, n]);
+    ok(q && n && near(q.size, qWant, qWant * 0.12) && near(n.size, nWant, nWant * 0.12),
+      `"${quote.slice(0, 22)}…" / "${name}": about the mock-up's sizes`, `${q && q.size} (${qWant}), ${n && n.size} (${nWant})`);
+    ok(n.lines.length === 1, `"${name}" stays on one line`);
+    const clear = [...q.lines.map((l) => [l, shape(0), q.size]), ...n.lines.map((l) => [l, shape(1), n.size])]
+      .map(([l, poly, size]) => rectClearance(l.ink, poly) - CAPTION_KEY * size / 2);
+    ok(clear.every((c) => c >= CAPTION_GAP - 0.5), 'ink plus key line at least 18 clear of the black outline', clear.map(r1).join(', '));
+    for (const [fit, poly] of [[q, shape(0)], [n, shape(1)]]) {
+      const h = spanAt(poly, fit.cy);
+      const ok2 = h && Math.abs(fit.cx - (h[0] + h[1]) / 2) < 1 && fit.lines.every((l) => Math.abs((l.ink.x0 + l.ink.x1) / 2 - fit.cx) < 1);
+      ok(ok2, '  horizontally centred: every line on the shape\'s centre at the block\'s height', `${r1(fit.cx)} vs ${h && r1((h[0] + h[1]) / 2)}`);
+    }
+  }
+  const long = 'Happy anniversary to the best mum and dad in the world';
+  const one = fitCaption({ value: long, poly: shape(0), metrics: METRICS.Chewy, maxLines: 1, lineHeight: L });
+  const two = fitCaption({ value: long, poly: shape(0), metrics: METRICS.Chewy, maxLines: 2, lineHeight: L });
+  ok(two.lines.length === 2 && two.size > one.size, 'a long quote takes two lines when that is bigger', `${one.size} on one, ${two.size} on two`);
+  ok(fitted[0][0].lines.length === 1, 'Del Boy\'s quote is as big on one line, so it stays on one', fitted[0][0].size);
+  ok(fitted[2][0].lines.length === 1, 'a short quote stays on one');
+
+  /* Rendered: the Del Boy quote and name as the builder writes them, white
+     with the black key line; every ink pixel inside the shape, 18 clear. */
+  const [q, n] = fitted[0];
+  const txt = (fit) => fit.lines.map((l) => `<text x="${l.x}" y="${l.y}" text-anchor="middle" font-family="Chewy" font-size="${fit.size}" fill="#FFFFFF" stroke="#000000" stroke-width="${fit.size * CAPTION_KEY}" paint-order="stroke" stroke-linejoin="round">${l.text.replace(/&/g, '&amp;')}</text>`).join('');
+  const vb = { x: X, y: Y, w: CAPTION.w, h: CAPTION.h };
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}" width="${vb.w}" height="${vb.h}"><rect x="${vb.x}" y="${vb.y}" width="${vb.w}" height="${vb.h}" fill="#FF00FF"/>${txt(q)}${txt(n)}</svg>`;
+  const { data, info } = await render(svg, vb.w);
+  const dEdge = (x, y, poly) => { let d = Infinity; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[j], b = poly[i]; const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy; const t = L2 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / L2)) : 0; d = Math.min(d, Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy)); } return d; };
+  let worst = Infinity, outside = 0;
+  for (let y = 0; y < info.height; y += 2) for (let x = 0; x < info.width; x += 2) {
+    const i = (y * info.width + x) * 3;
+    if (data[i] > 200 && data[i + 1] < 80 && data[i + 2] > 200) continue;
+    const X0 = vb.x + x + 0.5, Y0 = vb.y + y + 0.5;
+    const poly = pointInPoly(X0, Y0, shape(0)) ? shape(0) : pointInPoly(X0, Y0, shape(1)) ? shape(1) : null;
+    if (!poly) { outside++; continue; }
+    worst = Math.min(worst, dEdge(X0, Y0, poly));
+  }
+  ok(outside === 0 && worst >= CAPTION_GAP - 3, 'rendered: every ink pixel (key line included) inside its shape, at least 18 clear', `${outside} outside, nearest ${r1(worst)}`);
+  const centre = (y) => { let a = -1, b = -1; for (let x = 0; x < info.width; x++) { const i = (y * info.width + x) * 3; if (!(data[i] > 200 && data[i + 1] < 80 && data[i + 2] > 200)) { if (a < 0) a = x; b = x; } } return a < 0 ? null : (a + b) / 2; };
+  const nl = n.lines[0], nyMid = Math.round((nl.ink.y0 + nl.ink.y1) / 2 - vb.y), nh = spanAt(shape(1), nl.ink.y0 / 2 + nl.ink.y1 / 2);
+  ok(near(centre(nyMid) + vb.x, (nh[0] + nh[1]) / 2, 12), 'rendered: the name is centred in its box', `${r1(centre(nyMid) + vb.x)} vs ${r1((nh[0] + nh[1]) / 2)}`);
+}
+
+/* ───────────────────────────────────────────── 12. furniture margins and placement preference */
+say('\n12. furniture: 100 inside the trim on every side; burst, then clothes, then hair; never the face');
+{
+  const cell = STEP, cols = Math.ceil(4200 / cell), rows = Math.ceil(5800 / cell);
+  /* A man in a big cap: the cap wide over the burst on the left, shoulders low. */
+  const d = new Uint8Array(cols * rows);
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const X = (x + 0.5) * cell, Y = (y + 0.5) * cell;
+    const cap = Y >= 1150 && Y <= 2200 && X >= 200 && X <= 3600;
+    const head = ((X - 2100) / 950) ** 2 + ((Y - 2900) / 1250) ** 2 <= 1;
+    const body = Y >= 4300 && Math.abs(X - 2100) <= 1400 + (Y - 4300) * 0.8;
+    if (cap || head || body) d[y * cols + x] = 255;
+  }
+  const grid = gridOf(d, cell);
+  const face = { x: 1200, y: 1900, w: 1800, h: 2300, landmarks: { rightEye: [1650, 2550], leftEye: [2550, 2550], mouthRight: [1750, 3600], mouthLeft: [2450, 3600] } };
+  const zones = faceZonesOnCanvas([face], { x: 0, y: 0, w: 4200, h: 6000 }, 4200);
+  const F = placeFurniture({ grid, zones, titlePoly: TITLE_POLY });
+  const rectOf = (id) => { const p = F[id], k = p.scale || 1, D = id === 'badge' ? BADGE : id === 'barcode' ? BARCODE : CAPTION; return { id, x: p.x, y: p.y, w: D.w * k, h: D.h * k }; };
+  const all = ['badge', 'caption', 'barcode'].map(rectOf);
+  const S = { left: TRIM.left + 100, right: TRIM.right - 100, top: 100, bottom: TRIM.bottom - 100 };
+  ok(all.every((r) => r.x >= S.left - 0.5 && r.x + r.w <= S.right + 0.5 && r.y + r.h <= S.bottom + 0.5 && r.y >= S.top),
+    'all three at least 100 inside the real trim (x 267..3933) and the bottom', all.map((r) => `${r.id} ${Math.round(r.x)}..${Math.round(r.x + r.w)}, ${Math.round(r.y + r.h)}`).join('; '));
+  ok(all.every((r) => !rectHitsPoly(r, zones[0].face, FACE_MARGIN)), 'none on the face');
+  const eyeY = zones[0].head.y1, b = all[0];
+  ok(b.y >= eyeY, 'the badge is not on the cap when a legal spot lower down exists', `badge ${Math.round(b.x)}, ${Math.round(b.y)}; eyes at ${Math.round(eyeY)}`);
+  const onCap = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { badge: { x: 300, y: 1300, scale: 0.8 } } });
+  ok(onCap.badge.cover > F.badge.cover, 'covering the cap costs more than where it went', `${onCap.badge.cover} vs ${F.badge.cover}`);
+  /* The empty template's defaults keep the same margins. */
+  const def = [['badge', BADGE], ['caption', CAPTION], ['barcode', BARCODE]].map(([id, D]) => {
+    const p = FURNITURE_DEFAULT[id], k = p.scale || 1; return { x: p.x, y: p.y, w: D.w * k, h: D.h * k };
+  });
+  ok(def.every((r) => r.x >= S.left - 0.5 && r.x + r.w <= S.right + 0.5 && r.y + r.h <= S.bottom + 0.5), 'the defaults too');
+}
+
+/* ───────────────────────────────────────────── 13. the full-bleed cover */
+say('\n13. the full-bleed cover: the same furniture over the whole picture, the face below the title');
+{
+  const src = fs.readFileSync(path.join(REPO, 'src/scripts/product-builder.js'), 'utf8');
+  const fb = src.slice(src.indexOf("'cover-fullbleed': {"), src.indexOf("'cover-fullbleed': {") + 900);
+  ok(/layout: FULLBLEED_LAYOUT/.test(fb) && /titleFont: TITLE\.font/.test(fb) && /overlay: null/.test(fb) && /boxes: classicBoxes\(\)/.test(fb)
+    && /text: layoutFields\(\)/.test(fb) && /movables: classicMovables\(\)/.test(fb) && !/logo:/.test(fb),
+  'the template: the split masthead, Bangers, the stamp\'s CSC logo, date boxes, caption and barcode; no overlay picture');
+  ok(/if \(T\.layout\) drawClassic\(\)/.test(src) && /panelExtensionMarkup\(\)/.test(src), 'it draws the same bar, panel extension, stamp and barcode');
+  ok(/samePlaces = !T\.layout \|\| r\.layout === T\.layout/.test(src), 'a design saved on the old full-bleed layout keeps its old positions\' words, not its places');
+  /* The baby: a 2k portrait picture, the face in its upper middle. */
+  const natW = 1536, natH = 2048;
+  const baby = { x: 470, y: 560, w: 600, h: 720, landmarks: { rightEye: [640, 820], leftEye: [900, 820], mouthRight: [690, 1100], mouthLeft: [850, 1100] } };
+  const panel = { x: -150, y: -150, width: 4500, height: 6100 };
+  const decided = planPicture({ art: { natW, natH, faces: [baby], panel, titleBottomOver: tb }, titlePoly: TITLE_POLY });
+  const A = decided.art, k = A.w / natW;
+  ok(A.ok && A.x <= panel.x + 0.5 && A.y <= panel.y + 0.5 && A.x + A.w >= panel.x + panel.width - 0.5 && A.y + A.h >= panel.y + panel.height - 0.5,
+    'the picture covers the canvas and bleeds into the wrap', `x ${r1(A.x)}, y ${r1(A.y)}, w ${r1(A.w)}`);
+  const eyes = A.y + faceZone(baby).y0 * k;
+  ok(eyes >= tb(A.x + baby.x * k, A.x + (baby.x + baby.w) * k) + FACE_GAP - 0.5, 'the face is below the title', `eyes at ${r1(eyes)}`);
+  const Fu = decided.furniture;
+  const zones = faceZonesOnCanvas([baby], A, natW);
+  const rs = [['badge', BADGE], ['caption', CAPTION], ['barcode', BARCODE]].map(([id, D]) => ({ id, x: Fu[id].x, y: Fu[id].y, w: D.w * (Fu[id].scale || 1), h: D.h * (Fu[id].scale || 1) }));
+  ok(Fu.needsPlacement.length === 0 && rs.every((r) => inside(r, SAFE)), 'badge, caption and barcode placed, inside the margins', rs.map((r) => `${r.id} ${Math.round(r.x)},${Math.round(r.y)}`).join('; '));
+  ok(rs.every((r) => !rectHitsPoly(r, zones[0].face, FACE_MARGIN)), 'none on the face');
+  ok(rs.every((r) => r.y >= zones[0].head.y1 || r.x > zones[0].head.x + zones[0].head.w || r.x + r.w < zones[0].head.x), 'and none on the hair when the body and background have room');
+  /* Colours: the caption boxes take the picture's two; the title the palette colour that stands out from both. */
+  const pair = ['#f2c9a0', '#6fa8dc'];
+  const t = chooseTitle(pair);
+  ok(COMIC_PALETTE.some((p) => p.hex === t.hex) || ['#ffffff', '#000000'].includes(t.hex), 'the title colour is chosen from the palette against the picture\'s two colours', `${t.name} ${t.hex}, contrast ${t.contrast}`);
+  ok(/pictureColours/.test(src) && /artColours\[1\] = pair\[0\]; artColours\[2\] = pair\[1\]/.test(src), 'the builder gives the caption boxes the picture\'s two colours');
 }
 
 say(`\n${pass} passed, ${fail} failed`);

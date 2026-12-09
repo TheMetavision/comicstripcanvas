@@ -31,14 +31,20 @@
  *
  * 2. placeFurniture -- where the LAUNCH badge, the caption box and the
  *    barcode go. Each is tried at every position on a grid inside the safe
- *    margin and scored by how much cut-out it covers, face pixels heavily
- *    (FACE_WEIGHT) and everything else lightly; it may never touch the
- *    protected face zone (eyes to chin plus ears, plus 3% of the cover's
- *    width), leave the safe margin, or overlap the masthead, the title or
+ *    margin and scored by what it covers: empty burst nothing, body or
+ *    clothes their alpha, hair or headwear HEAD_WEIGHT times that (on a
+ *    full picture, background BACKGROUND_WEIGHT times). It may never come
+ *    within FACE_MARGIN (3% of the cover's width) of the protected face --
+ *    the ellipse in the face box from the eye line round the chin -- leave
+ *    the safe margin, or overlap the masthead, the title or
  *    the others. Caption first (along the bottom, leaning left), then the
  *    barcode (right side, low), then the badge (left side, between the
  *    title and the caption, shrunk from 1.0 to 0.75 to fit). An override
  *    wins outright.
+ *
+ * 3. placePicture / planPicture -- the full-bleed cover: the picture covers
+ *    its panel (the canvas and the wrap) with the face below the title, and
+ *    the furniture is scored over the whole picture.
  */
 import {
   COVER_CANVAS, SAFE, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
@@ -209,21 +215,23 @@ export function placeArt({ natW, natH, bounds, faces = [], titleBottom, titleBot
 
 /* --------------------------------------------------------- furniture */
 
-export const FACE_MARGIN = 0.03 * COVER_CANVAS.width;   // round the protected zone
-export const FACE_WEIGHT = 20;                           // a head pixel costs this many other cut-out pixels
-export const HEAD_GROW = 0.35;                           // the soft head zone: face box grown by this
+export const FACE_MARGIN = 0.03 * COVER_CANVAS.width;   // round the protected face
+export const HEAD_WEIGHT = 20;     // hair or headwear: a pixel costs this many body pixels
+export const BACKGROUND_WEIGHT = 3; // a full picture's background, away from the face (no cut-out to tell)
 export const GAP = 30;                                   // between any two pieces
 export const STEP = 25;                                  // the search grid, canvas units
 /* Where each piece would rather be, in the same units as the cost of covering
    cut-out (canvas units squared) per unit of distance from its preferred edge.
    At these weights a badge would rather sit low beside the body than up in
-   empty burst under the title, as the mock-up's do; covering a head still
+   empty burst under the title, as the mock-up's do; covering hair or a hat
    costs far more than any distance. */
 export const PREFER = Object.freeze({
   caption: { bottom: 300, left: 120 },
   barcode: { right: 300, bottom: 200 },
   badge: { left: 400, low: 400, small: 400000 },
 });
+/* The protected face as a polygon: this many points round the ellipse. */
+const FACE_POINTS = 48;
 
 /* Grid positions from a to b, b itself included so a piece can sit flush on the margin. */
 const steps = (a, b) => {
@@ -236,15 +244,71 @@ const overlaps = (a, b, gap = 0) => a.x < b.x + b.w + gap && b.x < a.x + a.w + g
   && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
 const inside = (r, s) => r.x >= s.left - 0.5 && r.y >= s.top - 0.5 && r.x + r.w <= s.right + 0.5 && r.y + r.h <= s.bottom + 0.5;
 
+function pointInPoly(x, y, poly) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+function segHitsRect(a, b, r) {
+  /* Liang-Barsky clip of segment ab against the rect. */
+  let t0 = 0, t1 = 1;
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const clip = (p, q) => {
+    if (p === 0) return q >= 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  return clip(-dx, a[0] - r.x) && clip(dx, r.x + r.w - a[0]) && clip(-dy, a[1] - r.y) && clip(dy, r.y + r.h - a[1]) && t0 <= t1;
+}
+const ptRect = ([x, y], r) => Math.hypot(Math.max(r.x - x, 0, x - r.x - r.w), Math.max(r.y - y, 0, y - r.y - r.h));
+const ptSeg = ([x, y], a, b) => {
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+  const t = L ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / L)) : 0;
+  return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
+};
+/** Does the rect come within `m` of the polygon (inside it, crossing it, or nearer than m)? */
+export function rectHitsPoly(r, poly, m = 0) {
+  const cs = [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]];
+  if (cs.some(([x, y]) => pointInPoly(x, y, poly))) return true;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[j], b = poly[i];
+    if (segHitsRect(a, b, r)) return true;
+    if (m > 0 && (ptRect(a, r) < m || cs.some((c) => ptSeg(c, a, b) < m))) return true;
+  }
+  return false;
+}
+/** The shortest distance from the rect to the polygon (0 when they touch). */
+export function rectPolyDistance(r, poly) {
+  const cs = [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]];
+  if (cs.some(([x, y]) => pointInPoly(x, y, poly))) return 0;
+  let d = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[j], b = poly[i];
+    if (segHitsRect(a, b, r)) return 0;
+    d = Math.min(d, ptRect(a, r), ...cs.map((c) => ptSeg(c, a, b)));
+  }
+  return d;
+}
+
 /**
  * The cut-out as an occupancy grid over the canvas: alpha 0..255 per cell of
  * `cell` units, row-major, cols x rows covering the canvas from (0,0). The
- * builder fills `data` by drawing the placed image into a small canvas.
+ * builder fills `data` by drawing the placed image into a small canvas; a
+ * full picture is every cell 255.
  */
 export function gridOf(data, cell, canvas = COVER_CANVAS) {
   const cols = Math.ceil(canvas.width / cell), rows = Math.ceil(canvas.height / cell);
   if (data.length !== cols * rows) throw new Error(`grid has ${data.length} cells, expected ${cols} x ${rows}`);
   return { data, cell, cols, rows };
+}
+/** A grid with every cell covered: the full-bleed cover's picture. */
+export function fullGrid(cell = STEP, canvas = COVER_CANVAS) {
+  const cols = Math.ceil(canvas.width / cell), rows = Math.ceil(canvas.height / cell);
+  return gridOf(new Uint8Array(cols * rows).fill(255), cell, canvas);
 }
 
 function sat(values, cols, rows) {
@@ -259,19 +323,44 @@ function sat(values, cols, rows) {
   return s;
 }
 
-/** Face zones on the canvas, from face boxes in image pixels and the drawn image rect. */
+/**
+ * Each face's zones on the canvas, from face boxes in image pixels and the
+ * drawn image rect:
+ *
+ *   face  the protected face, as a polygon: the ellipse inscribed in the
+ *         face box, from the eyes down to the chin. Nothing may come within
+ *         FACE_MARGIN (3% of the cover's width) of it. An ellipse rather than
+ *         the box because a face narrows to the jaw: the box's lower corners
+ *         are beside the jaw, which is where the mock-up puts Del Boy's
+ *         badge, and the box would forbid it.
+ *   box   the face box, eyes to chin, plus FACE_MARGIN: the rect the face
+ *         polygon (grown by the margin) lies within.
+ *   head  hair and headwear: above the eyes, over the head's width (the face
+ *         box and half again either side).
+ *   body  below the mouth, over the shoulders' width (a face box either
+ *         side): the clothes. Only the full picture needs it -- on a cut-out
+ *         every opaque pixel outside the head is body.
+ */
 export function faceZonesOnCanvas(faces, image, natW) {
   const k = image.w / natW, m = FACE_MARGIN;
-  const rect = (z) => ({
-    x: image.x + z.x0 * k - m, y: image.y + z.y0 * k - m,
-    w: (z.x1 - z.x0) * k + 2 * m, h: (z.y1 - z.y0) * k + 2 * m,
-  });
   return realFaces(faces).map((f) => {
     const z = faceZone(f);
-    const gx = f.w * HEAD_GROW, gy = f.h * HEAD_GROW;
+    const cx = image.x + (f.x + f.w / 2) * k, cy = image.y + (f.y + f.h / 2) * k;
+    const a = f.w / 2 * k, b = f.h / 2 * k;
+    const eyeY = image.y + z.y0 * k, chinY = image.y + z.y1 * k;
+    /* The ellipse below the eye line: its arc, closed along the eye line. */
+    const poly = [];
+    const t0 = Math.asin(Math.max(-1, Math.min(1, (eyeY - cy) / b)));
+    for (let i = 0; i <= FACE_POINTS; i++) {
+      const t = t0 + (Math.PI - 2 * t0) * i / FACE_POINTS;   // from the right end of the eye line round the chin
+      poly.push([cx + a * Math.cos(t), cy + b * Math.sin(t)]);
+    }
+    const mouthY = image.y + ((z.ears && z.ears.y1) || (f.y + 0.78 * f.h)) * k;
     return {
-      hard: [rect(z)],
-      soft: { x: image.x + (f.x - gx) * k, y: image.y + (f.y - gy) * k, w: (f.w + 2 * gx) * k, h: (f.h + 2 * gy) * k },
+      face: poly,
+      box: { x: cx - a - m, y: eyeY - m, w: 2 * a + 2 * m, h: chinY - eyeY + 2 * m },
+      head: { x: image.x + (f.x - f.w / 2) * k, y: -Infinity, w: 2 * f.w * k, h: Infinity, y1: eyeY },
+      body: { x: image.x + (f.x - f.w) * k, y0: mouthY, x1: image.x + (f.x + 2 * f.w) * k },
     };
   });
 }
@@ -288,10 +377,14 @@ export function faceZonesOnCanvas(faces, image, natW) {
  * @returns {{badge, caption, barcode, needsPlacement: string[], reasons: object}}
  */
 export function placeFurniture({ grid = null, zones = [], titlePoly = null, overrides = {}, keep = {},
-  safe = SAFE, canvas = COVER_CANVAS }) {
+  safe = SAFE, canvas = COVER_CANVAS, picture = false }) {
   const cell = grid ? grid.cell : STEP;
   const cols = grid ? grid.cols : 1, rows = grid ? grid.rows : 1;
-  /* Cost per cell: cut-out alpha, face-zone cells heavier. */
+  /* Cost per cell: what it covers. Empty burst costs nothing; a cut-out's
+     body or clothes its alpha; hair or headwear HEAD_WEIGHT times that. On a
+     full picture (no cut-out to say what is background) a cell is body below
+     the mouth over the shoulders, background elsewhere away from the face
+     (BACKGROUND_WEIGHT), and hair above the eyes over the head. */
   let opaque = null, heavy = null;
   if (grid) {
     const w = new Float64Array(cols * rows), f = new Float64Array(cols * rows);
@@ -300,9 +393,13 @@ export function placeFurniture({ grid = null, zones = [], titlePoly = null, over
         const a = grid.data[y * cols + x] / 255;
         if (!a) continue;
         const cx = (x + 0.5) * cell, cy = (y + 0.5) * cell;
-        const inHead = zones.some((z) => cx >= z.soft.x && cx <= z.soft.x + z.soft.w && cy >= z.soft.y && cy <= z.soft.y + z.soft.h);
-        w[y * cols + x] = a * cell * cell;
-        if (inHead) f[y * cols + x] = a * cell * cell * FACE_WEIGHT;
+        const inHead = zones.some((z) => z.head && cx >= z.head.x && cx <= z.head.x + z.head.w && cy < z.head.y1);
+        const unit = a * cell * cell;
+        if (inHead) { f[y * cols + x] = unit * HEAD_WEIGHT; continue; }
+        if (picture) {
+          const inBody = zones.some((z) => z.body && cy >= z.body.y0 && cx >= z.body.x && cx <= z.body.x1);
+          w[y * cols + x] = inBody ? unit : unit * BACKGROUND_WEIGHT;
+        } else w[y * cols + x] = unit;
       }
     }
     opaque = sat(w, cols, rows); heavy = sat(f, cols, rows);
@@ -324,15 +421,18 @@ export function placeFurniture({ grid = null, zones = [], titlePoly = null, over
   })() : null;
   const fixed = [...mastheadObstacles(), ...(titleRect ? [{ id: 'title', ...titleRect }] : [])];
 
+  /* The face itself, grown by the margin; a zone given as plain rects (a test's) is taken as rects. */
+  const onFace = (r, z) => (z.face ? overlaps(r, z.box) && rectHitsPoly(r, z.face, FACE_MARGIN)
+    : (z.hard || []).some((h) => overlaps(r, h)));
   const legal = (r, placed) => inside(r, safe)
     && !fixed.some((o) => overlaps(r, o, GAP))
     && !placed.some((o) => overlaps(r, o, GAP))
-    && !zones.some((z) => z.hard.some((h) => overlaps(r, h)));
+    && !zones.some((z) => onFace(r, z));
   const why = (r, placed) => {
     if (!inside(r, safe)) return 'outside the safe margin';
     const f = fixed.find((o) => overlaps(r, o, GAP)); if (f) return `over the ${f.id}`;
     const p = placed.find((o) => overlaps(r, o, GAP)); if (p) return `over the ${p.id}`;
-    if (zones.some((z) => z.hard.some((h) => overlaps(r, h)))) return 'over the face';
+    if (zones.some((z) => onFace(r, z))) return 'over the face';
     return null;
   };
 
@@ -484,3 +584,73 @@ export function planCover({ art: artArgs, gridFor, titlePoly, overrides = {}, ke
   }
   return { art: first, furniture: f0, adjusted: null };
 }
+
+/* ---------------------------------------------------------- the full picture */
+
+/**
+ * The full-bleed cover's picture: it covers the whole panel (the canvas and,
+ * when the finish has one, its wrap -- the builder hands over the panel as
+ * drawn), sized and moved like the Classic cut-out: at the smallest size
+ * that covers, the top of the head tucks TUCK under the title's lowest edge
+ * and every face's eyes are at least FACE_GAP below it; across, it is centred
+ * on the faces as far as covering allows. Only when the picture is too short
+ * to put the eyes that low is it enlarged.
+ *
+ * @param {object} a
+ * @param {number} a.natW, a.natH
+ * @param {Array}  a.faces      face boxes in image pixels
+ * @param {{x,y,width,height}} a.panel   what the picture must cover, canvas units
+ * @param {function} a.titleBottomOver  (x0, x1) => the title's lowest edge over that span
+ * @returns {{ok, x, y, w, h, scale, faces}} scale is relative to just covering the panel
+ */
+/* How far a head's top is above its face box, as a share of the face's height (the hair). */
+export const HAIR_ABOVE = 0.2;
+export function placePicture({ natW, natH, faces = [], panel, titleBottomOver, maxScale = MAX_ART_SCALE }) {
+  const list = realFaces(faces);
+  const base = Math.max(panel.width / natW, panel.height / natH);
+  const at = (scale) => {
+    const k = base * scale, w = natW * k, h = natH * k;
+    const xMin = panel.x + panel.width - w, xMax = panel.x;
+    const yMin = panel.y + panel.height - h, yMax = panel.y;
+    let x = panel.x + (panel.width - w) / 2;
+    if (list.length) {
+      const fx = (Math.min(...list.map((f) => f.x)) + Math.max(...list.map((f) => f.x + f.w))) / 2;
+      x = Math.max(xMin, Math.min(xMax, panel.x + panel.width / 2 - fx * k));
+    }
+    /* The top of the head TUCK above the title's bottom, as on the Classic
+       cover -- the head's top being the face box's top plus HAIR_ABOVE of the
+       face's height, there being no cut-out to read it from ... */
+    let y = panel.y + (panel.height - h) / 2, need = -Infinity;   // no face: centred
+    if (list.length) {
+      const top = Math.min(...list.map((f) => f.y - HAIR_ABOVE * f.h));
+      const hx0 = x + Math.min(...list.map((f) => f.x)) * k, hx1 = x + Math.max(...list.map((f) => f.x + f.w)) * k;
+      y = Math.max(yMin, titleBottomOver(Math.max(0, hx0), Math.min(COVER_CANVAS.width, hx1)) - TUCK - top * k);
+    }
+    /* ... but every face's eyes below the title. */
+    for (const f of list) {
+      const z = faceZone(f);
+      const zx0 = x + z.ears.x0 * k, zx1 = x + z.ears.x1 * k;
+      need = Math.max(need, titleBottomOver(Math.max(0, zx0), Math.min(COVER_CANVAS.width, zx1)) + FACE_GAP - z.y0 * k);
+    }
+    if (need > y) y = need;
+    return { ok: y <= yMax + 0.5, x, y: Math.min(y, yMax), w, h, scale, need };
+  };
+  let r = at(1);
+  for (let s = 1.05; !r.ok && s <= maxScale + 1e-9; s += 0.05) r = at(+s.toFixed(2));
+  return { ...r, faces: list.length,
+    ...(r.ok ? {} : { reason: 'the picture is too short to put the face below the title, even enlarged' }) };
+}
+
+/**
+ * The full-bleed cover decided: the picture, then the furniture scored over
+ * it (no cut-out, so every cell is picture; see placeFurniture's `picture`).
+ */
+export function planPicture({ art, titlePoly, overrides = {}, keep = {}, artFixed = null, cell = STEP }) {
+  const placed = artFixed ? { ok: true, ...artFixed } : placePicture(art);
+  const furniture = placeFurniture({
+    grid: fullGrid(cell), zones: faceZonesOnCanvas(art.faces || [], placed, art.natW),
+    titlePoly, overrides, keep, picture: true,
+  });
+  return { art: placed, furniture, adjusted: null };
+}
+

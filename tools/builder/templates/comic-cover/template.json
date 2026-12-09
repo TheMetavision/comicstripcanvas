@@ -117,11 +117,12 @@
     }
   ],
   "classicLayout": {
-    "note": "The Classic cover's December 2026 layout replaces overlay.png on the Classic template. The full-bleed template and scenes saved earlier still use overlay.png. Source of truth: src/scripts/cover-layout.js.",
+    "note": "The December 2026 layout, on both the Classic and the full-bleed cover (recipe layouts classic-2 and fullbleed-2). Scenes saved earlier still use overlay.png. Source of truth: src/scripts/cover-layout.js, cover-text.js, cover-furniture.js.",
     "layerOrder": [
       "background.png",
       "art",
       "masthead bar (vector)",
+      "92 panel extension (vector, up into the wrap)",
       "parts/panel.png",
       "parts/stamp.png",
       "../csc-logo-stamp.png",
@@ -158,6 +159,25 @@
     },
     "fonts": {
       "title": "Bangers (SIL OFL 1.1)"
+    },
+    "dateBoxes": {
+      "day": "the issue date's day, no leading zero",
+      "monthYear": "three-letter month above the year",
+      "size": 121,
+      "marginFromBlack": 25
+    },
+    "caption": {
+      "colour": "#FFFFFF",
+      "keyLine": "#000000",
+      "keyLineOfSize": 0.11,
+      "gapFromOutline": 18,
+      "quoteLines": "1 or 2, whichever is bigger",
+      "nameLine": "– Name – (en dashes), one line"
+    },
+    "mastheadWords": {
+      "dropBelowBarCentre": 27,
+      "gapEachSide": 30,
+      "keyLineOfSize": 0.23
     }
   }
 }

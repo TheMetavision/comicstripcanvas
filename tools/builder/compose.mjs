@@ -117,6 +117,11 @@ compose.mjs — lay catalogue covers out through the real studio builder
   --raw              strips: lay out from the raw stills, preview only,
                      watermarked UNSTYLED. Without it every panel must have its
                      styled copy in <Strip folder>\\styled\\
+  --full-bleed       covers: lay each row out as the FULL-BLEED cover instead,
+                     from the row's styled picture (the artwork file that is not
+                     the cutout), preview only. The picture covers the page with
+                     the face below the title; the caption boxes and the title
+                     take the picture's two predominant colours
   --art-root <dir>   where each row's <Cover>\\ folder is
                      (default ${DEFAULT_ART_ROOT})
   --out <dir>        output folder (default <art-root>\\_compose\\<timestamp>)
@@ -373,14 +378,14 @@ export async function writePadded(src, dst, pad) {
  * except the title colour, which is the sheet's choice and needs the burst
  * the page actually ended up with.
  */
-export async function buildDesign(page, { fileUrl, name, fields, burst, overrides, face, faces, furniture, barcode, title }) {
+export async function buildDesign(page, { fileUrl, name, fields, burst, overrides, face, faces, furniture, barcode, title, fullBleed = false }) {
   const first = await page.evaluate(async (a) => {
     const H = window.__cscStudio;
-    H.template('cover');
+    H.template(a.fullBleed ? 'cover-fullbleed' : 'cover');
     const blob = await (await fetch(a.fileUrl)).blob();
     const file = new File([blob], a.name, { type: a.type });
     const placed = await H.placeFile(a.panel, file);
-    if (placed.variant !== 'cutout') {
+    if (!a.fullBleed && placed.variant !== 'cutout') {
       throw new Error(`${a.name} was not taken as a cut-out (the studio needs over 1% transparent pixels)`);
     }
     /* Words first: the face fit reads the title's outline off the scene,
@@ -394,7 +399,9 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
       ? { ...a.overrides, faces: a.faces, furniture: a.furniture }
       : (a.withFace ? { ...a.overrides, face: a.face } : a.overrides));
     let colours = null;
-    if (a.burst.mode === 'sample') colours = H.sampleColours();
+    /* The full-bleed cover's colours are its picture's (fitSubject took them). */
+    if (a.fullBleed) colours = { colours: fit.colours || null, picture: true };
+    else if (a.burst.mode === 'sample') colours = H.sampleColours();
     else if (a.burst.mode === 'hex') colours = H.setBg(a.burst.value);
     const art = H.exportDesign().recipe.background;
     /* After the colours: "Take colours from photo" places the furniture
@@ -404,12 +411,14 @@ export async function buildDesign(page, { fileUrl, name, fields, burst, override
   }, {
     panel: ART_PANEL, fileUrl, name, type: MIME_BY_EXT[path.extname(name).toLowerCase()] || 'image/png',
     fields, burst, overrides: overrides || {}, face: face || null, withFace: face !== undefined,
-    faces: faces || null, furniture: furniture || {}, barcode: barcode || null,
+    faces: faces || null, furniture: furniture || {}, barcode: barcode || null, fullBleed,
   });
 
   let titleChoice = null;
   if (title && title.mode !== 'default') {
-    const pair = (first.art && first.art.artColours || []).slice(1, 3).map((h) => String(h).toLowerCase());
+    /* Against the burst on the Classic cover, the picture's two colours on the full bleed. */
+    const pair = (fullBleed ? (first.colours && first.colours.colours) || [] : (first.art && first.art.artColours || []).slice(1, 3))
+      .map((h) => String(h).toLowerCase());
     titleChoice = title.mode === 'hex' ? { hex: title.value, keyLine: keyLineFor(title.value) } : chooseTitle(pair);
   }
   const last = await page.evaluate((t) => {
@@ -771,7 +780,7 @@ export async function main(argv, {
   const { opts, errors } = parseArgs(argv, {
     csv: 'string', 'art-root': 'string', out: 'string', only: 'string', save: 'boolean',
     'dry-run': 'boolean', force: 'boolean', site: 'string', help: 'boolean', kind: 'string',
-    pick: 'boolean', raw: 'boolean',
+    pick: 'boolean', raw: 'boolean', 'full-bleed': 'boolean',
   });
   if (opts.help) { log(HELP); return { exitCode: 0, rows: [] }; }
   let KIND;
@@ -785,7 +794,9 @@ export async function main(argv, {
   }
   const ICON = KIND === 'icons';
   const STRIP = KIND === 'strips';
-  const PICK = !!opts.pick, RAW = !!opts.raw;
+  const PICK = !!opts.pick, RAW = !!opts.raw, FULL = !!opts['full-bleed'];
+  if (FULL && (ICON || STRIP)) { log('  --full-bleed is for covers.'); return { exitCode: 2, rows: [] }; }
+  if (FULL && opts.save) { log('  --full-bleed is preview only: it never goes with --save.'); return { exitCode: 2, rows: [] }; }
   if ((PICK || RAW) && !STRIP) { log('  --pick and --raw are for --kind strips.'); return { exitCode: 2, rows: [] }; }
   if ((PICK || RAW) && opts.save) {
     log(`  --${PICK ? 'pick' : 'raw'} is preview only: it never goes with --save.`);
@@ -908,16 +919,24 @@ export async function main(argv, {
         } else {
           art = resolveArt(row, artRoot);
           fields = textFieldsFor(row);
-          burst = await resolveBurst(parseBurst(row['Burst colour']), art.cutoutPath, slug);
+          if (FULL) {
+            /* The full-bleed cover lays out the whole styled picture: the
+               artwork file that is not the cut-out. There is no burst. */
+            const pic = art.files.find((f) => f !== art.cutout);
+            if (!pic) throw new Error(`--full-bleed needs the styled picture named beside the cutout ("${row['Artwork in folder']}")`);
+            art = { ...art, picturePath: path.join(art.dir, pic) };
+          }
+          burst = FULL ? { mode: 'default' } : await resolveBurst(parseBurst(row['Burst colour']), art.cutoutPath, slug);
           title = parseTitleColour(row['Title colour']);
           overrides = parseOverrides(row);
           furniture = parseFurniture(row);
           barcode = barcodeFor(row, slug);
           /* Always: an art override still needs the faces, to keep the
              furniture off them. */
-          detected = findFace(art.cutoutPath);
+          detected = findFace(FULL ? art.picturePath : art.cutoutPath);
           rec.files = art.files;
-          rec.cutout = art.cutoutPath;
+          rec.cutout = FULL ? null : art.cutoutPath;
+          if (FULL) { rec.picture = art.picturePath; rec.template = 'cover-fullbleed'; }
         }
         const category = STRIP ? CATEGORY_FOR_TEMPLATE.strip : ICON ? CATEGORY_FOR_TEMPLATE[iconTemplate] : coverCategory;
 
@@ -1019,10 +1038,10 @@ export async function main(argv, {
           if (session.problems.length) rec.pageProblems = session.problems.slice(0, 8);
         } else {
         session = await openStudio(browser, server.origin, { secret });
-        dropPath = art.cutoutPath;
+        dropPath = FULL ? art.picturePath : art.cutoutPath;
         built = await buildDesign(session.page, {
-          fileUrl: server.offer(art.cutoutPath), name: dropName(art.cutoutPath, fs.readFileSync(art.cutoutPath)).name, fields, burst, overrides,
-          title, faces: detected ? detected.faces : [], furniture, barcode,
+          fileUrl: server.offer(dropPath), name: dropName(dropPath, fs.readFileSync(dropPath)).name, fields, burst, overrides,
+          title, faces: detected ? detected.faces : [], furniture, barcode, fullBleed: FULL,
         });
 
         /* The Classic layout sizes the cut-out against the title itself
@@ -1076,8 +1095,9 @@ export async function main(argv, {
         /* The cut edge must run past the trim -- for every row, override rows
            included (their placement is the sheet's, and nothing else checks
            it), and for a side the source photo cuts the subject at as well as
-           the bottom. See bleedShortfall. */
-        {
+           the bottom. See bleedShortfall. The full-bleed picture is held to
+           cover its panel, wrap included, by the builder itself. */
+        if (!FULL) {
           const cut = await readCutEdges(art.cutoutPath);
           const used = rec.padding && rec.padding.used ? rec.padding : null;
           const args = { image: built.fit.image, natW: built.placed.natW, cut,

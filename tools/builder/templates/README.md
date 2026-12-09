@@ -12,17 +12,18 @@ render both a browser proof and a print master.
 | `comic-cover/parts/` | The Classic cover's fixed pieces, cut from `overlay.png` (see below) |
 | `csc-logo-stamp.png` | The CSC logo for the cover's publisher stamp |
 
-Layer order is in `template.json` under `layerOrder`. For the full-bleed cover
-it's art → overlay → live text; for the Classic cover see below. For the icon
-there is no background plate; the photo is full-bleed.
+Layer order is in `template.json` under `layerOrder`. Both covers now use the
+layout below (the full-bleed cover has no background plate: its picture is the
+background). For the icon there is no background plate; the photo is full-bleed.
 
 ## The Classic cover (December 2026 layout)
 
 The Classic cover no longer draws `overlay.png`. Its layout is written down in
 `src/scripts/cover-layout.js` and drawn by the builder as:
 
-background → art (the cut-out) → masthead bar (vector) → 92 panel → stamp →
-stamp logo → LAUNCH badge → barcode → caption box → live text.
+background → art (the cut-out) → masthead bar (vector) → 92 panel extension
+(vector) → 92 panel → stamp → stamp logo → LAUNCH badge → barcode → caption
+box → live text.
 
 - The masthead block of the old overlay is scaled by 1.278 and moved to the
   top. Its blue bar is redrawn as vector from the overlay's measured edges and
@@ -41,9 +42,34 @@ stamp logo → LAUNCH badge → barcode → caption box → live text.
 - The LAUNCH badge, the caption box and the barcode move: they are placed off
   the face automatically (`src/scripts/cover-furniture.js`) and can be dragged.
   The barcode is a real Code 128 drawn as vector (`src/scripts/barcode128.js`).
+  Placement prefers empty burst, then body or clothes below the chin, then hair
+  or headwear, and never the face (an ellipse from the eye line round the chin,
+  plus 3% of the width).
+- The 92 panel's red and black borders run up past the top trim into the wrap
+  as vector (`PANEL_EXTENSION`), measured off the part's top row.
+- EXCLUSIVE COLLECTORS EDITION is fitted between the panel and the stamp on its
+  ink and key line, and sits 27 below the bar's centre line.
+- The date boxes show the issue date: the day in the first box, the month above
+  the year in the second, all at one size (121, smaller only to keep 25 clear of
+  the black lines). The old fixed `31` is gone; the customer types only the date.
+- The caption lines are white with a black key line (11% of the size), fitted to
+  the caption box's inner shapes on the glyph outlines (`src/scripts/cover-text.js`,
+  ink boxes from `tools/builder/font-ink.mjs` into metrics.json). The quote may
+  take two lines; the name is one line, always written "– Name –".
+
+## The full-bleed cover (December 2026)
+
+The full-bleed cover takes the same furniture -- bar, panel extension, stamp
+with the CSC logo, KA-POW! in Bangers, date boxes, caption and barcode -- over
+a picture that covers the canvas and the wrap with the face below the title
+(`placePicture` / `planPicture` in `cover-furniture.js`). Its caption boxes take
+the picture's two predominant colours and the title the palette colour that
+stands out from both (`src/scripts/cover-colours.js`). Its recipe layout is
+`fullbleed-2`.
 
 `overlay.png`, `overlay-print.png` and the `{{OVERLAY}}` / `{{LOGO}}` tokens
-stay, for the full-bleed cover and for every scene saved before this layout.
+stay for every scene saved before these layouts: a saved scene is drawn as it
+was saved.
 
 ## Fonts
 
@@ -85,8 +111,4 @@ proof.
 
 ## Open items
 
-- The issue-number block (`31`) has an unusually narrow ink box in the PSD, so
-  its re-rendered size is the one element worth eyeballing against the original.
-- Fixed cover text is baked. Promoting any of it to a customer field (issue
-  number, date, price) is a small change — the geometry is already recorded.
 - Landscape icon template still to ingest.
