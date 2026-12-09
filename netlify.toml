@@ -218,6 +218,13 @@
 [functions."style-resume"]
   schedule = "@hourly"
 
+# Parcels the carrier has gone quiet on, once an hour. A stalled parcel sends no
+# webhook, so shipping-event can never see one; this emails TEAM_EMAIL once per
+# stall (stamped in shipment.parcels[].stallAlertedAt). Off unless
+# SHIPPING_ENABLED. See netlify/functions/shipping-sweep.mjs.
+[functions."shipping-sweep"]
+  schedule = "@hourly"
+
 # The webhook posts to /api/render-personalisation. The function is a background
 # function, so its real name carries the -background suffix; this rewrite keeps
 # the caller unaware of that. It must come BEFORE the /api/* rule below, which

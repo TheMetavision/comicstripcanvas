@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { classifyStatus, isCarrierScan } from './tracking-status.mjs';
+import { classifyEvent, isCarrierScan } from './tracking-status.mjs';
 import { mapCarrier } from './parcel-bands.mjs';
-import { sendDispatchEmail } from './dispatch-email.mjs';
+import { sendDispatchEmail, startPostDelivery, orderDelivered } from './dispatch-email.mjs';
 import { sendEmail, parcelAlertEmail, returnReadyEmail, returnAlertEmail } from './shipping-emails.mjs';
 import { docIdFor, isBuildRef } from './pp-id.mjs';
 
@@ -71,14 +71,18 @@ const capped = (events) => [...events].sort((a, b) => String(a.at).localeCompare
 /* ------------------------------------------------------------------ parcels */
 
 export async function applyParcelEvent(event, deps) {
-  const { sanity, getResend, now = () => Date.now(), log = console, sendDispatch = sendDispatchEmail } = deps;
+  const { sanity, getResend, now = () => Date.now(), log = console, sendDispatch = sendDispatchEmail, postDelivery = startPostDelivery } = deps;
   const orderId = await sanity.fetch('*[_type == "order" && orderNumber == $n][0]._id', { n: String(event.orderRef || '') });
   if (!orderId) {
     log.warn(`shipping-event: no order ${event.orderRef} — ignored`);
     return { status: 200, body: 'Unknown order — ignored' };
   }
-  const kind = classifyStatus(event.statusCode, event.status);
-  const rec = eventRecord(event, kind);
+  // shipping-status.mjs: name first, id as a fallback; null kind = delayed /
+  // information / unrecognised, which changes nothing and never alerts unless
+  // the carrier itself reports a problem.
+  const verdict = classifyEvent(event);
+  const kind = verdict.kind;
+  const rec = eventRecord(event, kind ?? verdict.category);
 
   let order, effects;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -95,7 +99,7 @@ export async function applyParcelEvent(event, deps) {
     const parcel = parcels.find((p) => String(p.parcelRef) === String(event.parcelRef))
       || parcels.find((p) => event.parcelId != null && String(p.parcelId) === String(event.parcelId));
     if (parcel) {
-      parcel.status = kind;
+      if (kind) parcel.status = kind;
       parcel.statusText = event.status || undefined;
       if (event.trackingNumber) parcel.trackingNumber = event.trackingNumber;
       if (event.trackingUrl) parcel.trackingUrl = event.trackingUrl;
@@ -134,9 +138,9 @@ export async function applyParcelEvent(event, deps) {
         if (order.status !== 'cancelled' && order.status !== 'refunded') set.status = 'delivered';
       }
     }
-    if (kind === 'exception' || kind === 'returned_to_sender') {
+    if (verdict.alert) {
       effects.alert = true;
-      set['shipment.status'] = kind;
+      if (kind === 'exception' || kind === 'returned_to_sender') set['shipment.status'] = kind;
     }
 
     try {
@@ -152,7 +156,7 @@ export async function applyParcelEvent(event, deps) {
 
   const resend = getResend();
   if (effects.alert) {
-    const sent = await sendEmail(resend, parcelAlertEmail(order, effects.parcel, event, kind));
+    const sent = await sendEmail(resend, parcelAlertEmail(order, effects.parcel, event, kind, verdict));
     if (!sent.ok) log.error(`shipping-event: ${order.orderNumber} alert email not sent: ${sent.error}`);
   }
   if (effects.firstScan) await markBuildsDispatched(order, deps);
@@ -164,7 +168,17 @@ export async function applyParcelEvent(event, deps) {
   if (effects.dispatched && order.shippingEmailSent !== true) {
     emailed = await sendDispatch({ orderId, sanity, getResend, log });
   }
-  log.log(`shipping-event: ${order.orderNumber} parcel ${event.parcelRef} ${event.statusCode} ${kind}`
+  /* Delivered, on the carrier's word: the post-delivery sequence (PAL- friend
+     code + MailerLite "CSC - Customers") starts here, not at the dispatch
+     email. effects.delivered is true only in the one revision-guarded write
+     that stamps deliveredAt, so this runs once. Never throws. */
+  if (effects.delivered) {
+    await postDelivery({ ...order, shipment: { ...(order.shipment || {}), status: 'delivered', deliveredAt: new Date(now()).toISOString() } },
+      order.orderNumber || `CSC-${order._id}`, { sanity, log });
+  }
+
+  log.log(`shipping-event: ${order.orderNumber} parcel ${event.parcelRef} ${event.statusCode} ${kind ?? verdict.category}`
+    + `${effects.alert ? ' ALERT' : ''}${verdict.review ? ` REVIEW ${verdict.reason}` : ''}`
     + `${effects.duplicate ? ' (repeat)' : ''}${effects.firstScan ? ' first scan' : ''}${effects.delivered ? ' all delivered' : ''}`
     + `${emailed ? ` dispatch email: ${emailed.reason}` : ''}`);
   return { status: 200, body: 'OK', effects, emailed };
@@ -194,8 +208,9 @@ export async function applyReturnEvent(event, { sanity, getResend, now = () => D
     log.warn(`shipping-event: no return ${event.returnRef} — ignored`);
     return { status: 200, body: 'Unknown return — ignored' };
   }
-  const kind = classifyStatus(event.statusCode, event.status);
-  const rec = eventRecord(event, kind);
+  const verdict = classifyEvent(event);
+  const kind = verdict.kind;
+  const rec = eventRecord(event, kind ?? verdict.category);
 
   let ret, becameReady = false, alert = false;
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -219,7 +234,7 @@ export async function applyReturnEvent(event, { sanity, getResend, now = () => D
       else if (s === 'ready_to_collect') { set.status = 'received'; set.receivedAt = iso; }
     }
     if (set.status === 'ready_to_collect') { set.readyToCollectAt = iso; becameReady = true; }
-    if (kind === 'exception' || kind === 'returned_to_sender') alert = true;
+    if (verdict.alert) alert = true;
     try {
       await sanity.patch(retId).ifRevisionId(ret._rev).set(set).commit();
       ret = { ...ret, ...set };
@@ -235,9 +250,9 @@ export async function applyReturnEvent(event, { sanity, getResend, now = () => D
     if (!sent.ok) log.error(`shipping-event: return ${ret.returnNumber} ready email not sent: ${sent.error}`);
   }
   if (alert) {
-    const sent = await sendEmail(resend, returnAlertEmail(ret, event, kind));
+    const sent = await sendEmail(resend, returnAlertEmail(ret, event, kind ?? verdict.category));
     if (!sent.ok) log.error(`shipping-event: return ${ret.returnNumber} alert email not sent: ${sent.error}`);
   }
-  log.log(`shipping-event: return ${ret.returnNumber} ${event.statusCode} ${kind} -> ${ret.status}`);
+  log.log(`shipping-event: return ${ret.returnNumber} ${event.statusCode} ${kind ?? verdict.category} -> ${ret.status}`);
   return { status: 200, body: 'OK', becameReady };
 }

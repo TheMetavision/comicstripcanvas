@@ -390,10 +390,14 @@ export async function sendDispatchEmail({
   }
 
   // ── Post-delivery sequence + referral code ───────────────────────────────
-  // After the shipping email has gone and the order is marked, so neither can
-  // ever hold the other up. Runs once per order: the claim and the
-  // shippingEmailSent guard above stop any later call from getting this far.
-  await postDelivery(order, orderNumber, { sanity, log });
+  // Only once the carrier has DELIVERED it (orderDelivered). The dispatch
+  // email goes when a carrier first scans the parcel, or when Alan sets the
+  // order to Dispatched by hand -- on Pixel8 that sent "Did it arrive safely?"
+  // for a parcel never scanned (P8-XLR5CIKB, Dec 2026). So at dispatch this
+  // normally does nothing, and shipping-events.mjs starts the sequence on the
+  // carrier's Delivered. An order sent by hand with no Sendcloud label has no
+  // delivery signal and never starts it.
+  if (orderDelivered(order)) await postDelivery(order, orderNumber, { sanity, log });
 
   return { sent: true, status: 200, reason: 'OK', orderNumber };
 }
@@ -411,6 +415,15 @@ export async function sendDispatchEmail({
  *
  * `deps` lets tests swap the Stripe code and MailerLite calls.
  */
+/**
+ * Has it reached the buyer? Only the carrier's word counts (shipment, written
+ * by the tracking webhook) -- never the hand-set order status, never time.
+ */
+export function orderDelivered(order) {
+  const s = order?.shipment || {};
+  return s.status === 'delivered' || Boolean(s.deliveredAt);
+}
+
 export async function startPostDelivery(order, orderNumber, { sanity, log = console }, deps = {}) {
   const { friendCode = friendCodeFor, addCustomer = addShippedCustomer, stripeKey = process.env.STRIPE_SECRET_KEY } = deps;
   if (marketingRefused(order?.marketingConsent)) {

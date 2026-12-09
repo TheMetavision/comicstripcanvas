@@ -96,8 +96,14 @@ test('Sendcloud statuses: the ids the service simulates, and what counts as a ca
   assert.equal(classifyStatus(12, 'Awaiting customer pickup'), 'ready_to_collect');
   assert.equal(classifyStatus(1000, 'Ready to send'), 'pre_transit');
   assert.equal(classifyStatus(1, 'Announced'), 'pre_transit');
-  assert.equal(classifyStatus(424242, 'Out for delivery'), 'in_transit', 'an unknown scan means a carrier has it');
+  // Name first (shipping-status.mjs): an unknown id with a known name classifies by the name ...
+  assert.equal(classifyStatus(424242, 'Driver en route'), 'in_transit');
   assert.equal(classifyStatus(424242, 'Delivery attempt failed'), 'exception');
+  // ... and a status neither the name nor the id is known for changes nothing (null), quietly.
+  assert.equal(classifyStatus(424242, 'Out for delivery'), null, 'unrecognised: no change, not a scan, no alert');
+  assert.equal(isCarrierScan(null), false);
+  // 8 Dec 2026: 62990 is Evri's "At sorting centre", not "Refused by recipient".
+  assert.equal(classifyStatus(62990, 'At sorting centre'), 'in_transit');
   assert.equal(isCarrierScan('in_transit'), true);
   assert.equal(isCarrierScan('delivered'), true);
   assert.equal(isCarrierScan('pre_transit'), false);

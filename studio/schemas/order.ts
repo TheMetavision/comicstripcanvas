@@ -409,6 +409,9 @@ export default defineType({
               { name: 'labelId', type: 'string', title: 'Label id' },
               { name: 'status', type: 'string', title: 'Status' },
               { name: 'statusText', type: 'string', title: 'Carrier status' },
+              // Written by shipping-sweep when it alerts the team that this
+              // parcel has stalled (dedupe). Server field.
+              { name: 'stallAlertedAt', type: 'datetime', title: 'Stall alerted' },
               { name: 'test', type: 'boolean', title: 'Test label' },
             ],
             preview: {

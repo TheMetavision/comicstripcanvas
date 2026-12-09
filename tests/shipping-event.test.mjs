@@ -50,7 +50,9 @@ function setup(order = labelledOrder()) {
   const resend = fakeResend();
   const postDelivery = [];
   const sendDispatch = (args) => sendDispatchEmail({ ...args, log: quiet, postDelivery: async (o) => { postDelivery.push(o.orderNumber); } });
-  const deps = { sanity, getResend: () => resend, log: quiet, sendDispatch };
+  // Both routes in: the dispatch email's (now gated on delivery) and the
+  // tracking webhook's own, on the carrier's Delivered.
+  const deps = { sanity, getResend: () => resend, log: quiet, sendDispatch, postDelivery: async (o) => { postDelivery.push(o.orderNumber); } };
   return { sanity, resend, postDelivery, deps };
 }
 
@@ -79,7 +81,7 @@ test('first carrier scan: in transit, order dispatched, builds dispatched, and t
   assert.doesNotMatch(mail[0].html, /1-2 working days/);
   assert.equal(o.shippingEmailSent, true);
   assert.ok(o.shippingEmailSentAt, 'photo retention counts from this');
-  assert.deepEqual(postDelivery, ['CSC-3001'], 'the post-delivery sequence starts once');
+  assert.deepEqual(postDelivery, [], 'not at the first scan: the post-delivery sequence waits for delivery');
 });
 
 test('the dispatch email is sent once: replays, later scans and concurrent first scans send nothing more', async () => {
@@ -91,7 +93,7 @@ test('the dispatch email is sent once: replays, later scans and concurrent first
   await applyParcelEvent(ev(91, 'Parcel en route'), deps);           // the service retries one
   await applyParcelEvent(ev(32, 'Sorted', { at: '2026-10-29T15:00:00.000Z' }), deps);
   assert.equal(customerEmails(resend).length, 1);
-  assert.equal(postDelivery.length, 1);
+  assert.equal(postDelivery.length, 0, 'in transit: no post-delivery yet');
   assert.equal(sanity.store.get(ORDER_ID).shipment.events.length, 3, 'the replay is not stored twice');
 });
 
@@ -233,7 +235,7 @@ test('background path: does the work -- order dispatched, builds dispatched, one
   assert.equal(r.retry, false);
   assert.equal(sanity.store.get(ORDER_ID).status, 'dispatched');
   assert.equal(customerEmails(resend).length, 1);
-  assert.deepEqual(postDelivery, ['CSC-3001']);
+  assert.deepEqual(postDelivery, [], 'first scan: no post-delivery yet');
 });
 
 test('background path: the same event delivered twice still sends one email', async () => {
@@ -310,4 +312,31 @@ test('an order dispatched by hand gets the email it always got', () => {
   assert.match(html, /1-2 working days/);
   assert.match(html, /https:\/\/www\.ups\.com\/track\?tracknum=AB123/);
   assert.doesNotMatch(html, /Parcel 1 of/);
+});
+
+/* ------------------------------------------------------------------ post-delivery waits for the carrier */
+
+test('post-delivery starts once, when the carrier has delivered every labelled parcel', async () => {
+  const { sanity, postDelivery, deps } = setup();
+  await applyParcelEvent(ev(91, 'Parcel en route'), deps);
+  await applyParcelEvent(ev(62990, 'At sorting centre', { at: '2026-10-29T18:00:00.000Z' }), deps);
+  await applyParcelEvent(ev(11, 'Delivered', { at: '2026-10-30T10:00:00.000Z' }), deps);
+  assert.equal(postDelivery.length, 0, 'one parcel of two delivered: not yet');
+  await applyParcelEvent(ev(11, 'Delivered', { parcelRef: '2', parcelId: 502, at: '2026-10-30T11:00:00.000Z' }), deps);
+  await applyParcelEvent(ev(11, 'Delivered', { parcelRef: '2', parcelId: 502, at: '2026-10-30T11:00:00.000Z' }), deps);
+  assert.deepEqual(postDelivery, ['CSC-3001']);
+  assert.equal(sanity.store.get(ORDER_ID).shipment.status, 'delivered');
+});
+
+test('the P8-XLR5CIKB case: Dispatched by hand, label created, never scanned -- the email goes, the sequence does not', async () => {
+  const { sanity, resend, postDelivery } = setup(labelledOrder({ status: 'dispatched', trackingNumber: 'RM1' }));
+  const r = await sendDispatchEmail({ orderId: ORDER_ID, sanity, getResend: () => resend, log: quiet, postDelivery: async (o) => { postDelivery.push(o.orderNumber); } });
+  assert.equal(r.sent, true);
+  assert.equal(postDelivery.length, 0);
+});
+
+test('62990 "At sorting centre" sends the team nothing (8 Dec 2026 false alarm)', async () => {
+  const { resend, deps } = setup(labelledOrder({ shippingEmailSent: true, shipment: { ...labelledOrder().shipment, status: 'in_transit', dispatchedAt: '2026-10-29T10:00:00.000Z' } }));
+  await applyParcelEvent(ev(62990, 'At sorting centre'), deps);
+  assert.equal(resend.sent.length, 0);
 });

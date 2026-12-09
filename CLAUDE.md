@@ -1,4 +1,4 @@
-﻿# Comic Strip Canvas -- agent handoff
+# Comic Strip Canvas -- agent handoff
 
 ---
 
@@ -80,6 +80,18 @@ behind `SHIPPING_ENABLED` (functions) and `SANITY_STUDIO_SHIPPING_ENABLED`
 - `shipment.status` and `parcelPlan` are operator fields in
   `studio/lib/guarded-publish.mjs`; everything else under `shipment` is the
   server's. Return requests publish by the same rule.
+- Tracking statuses: `_shared/shipping-status.mjs` (status NAME first, id only
+  as a fallback; unrecognised = quiet, no change) via `_shared/tracking-status.mjs`.
+  Never add guessed ids (62990 was guessed "Refused by recipient"; it is Evri's
+  "At sorting centre"). Stalls send no webhook: `shipping-sweep` (hourly,
+  netlify.toml) emails the team once per stall, stamped in
+  `shipment.parcels[].stallAlertedAt`; it uses the estate-wide
+  `_shared/shipping-sweep.mjs` with CSC's own query. Those three `_shared` files
+  are identical on EVERY brand site, pinned by `tests/shipping-shared-modules.test.mjs`.
+- The post-delivery sequence (PAL- code + "CSC - Customers") starts on the
+  carrier's Delivered (`shipment.status === 'delivered'` / `shipment.deliveredAt`),
+  from shipping-events.mjs -- not at the dispatch email, which a hand-set
+  Dispatched sends before any scan. Hand-shipped orders with no label never start it.
 
 ### Notes
 
