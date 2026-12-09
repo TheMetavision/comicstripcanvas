@@ -283,8 +283,8 @@ if (buildOk) {
       return H.exportDesign().recipe;
     });
     ok(edited.panels[0].transform.zoom === 1.6 && edited.panels[0].imageVariant === 'styled'
-      && edited.text.find((t) => t.id === 'caption-1').value === 'Changed' && edited.background.artColours[1] === '#ec008c',
-      'and everything stays editable: zoom, Cutout/Full picture, text, burst colours',
+      && edited.text.find((t) => t.id === 'caption-1').value === 'Changed' && edited.background.artColours[2] === '#ec008c' && edited.background.artColours[1] === '#fff200',
+      'and everything stays editable: zoom, Cutout/Full picture, text, burst colours (left = region B, right = region A)',
       `zoom ${edited.panels[0].transform.zoom}, ${edited.panels[0].imageVariant}`);
     const errors = b.problems.filter((x) => x.startsWith('pageerror'));
     ok(!errors.length && !missing.length, 'no page errors and no failed requests while opening', [...errors, ...missing].join(' | '));

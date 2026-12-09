@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import {
   COVER_PALETTE, coverPaletteList, resolvePalette, isDefaultPalette,
   borderMarkup, findBackgroundImage, replaceBackgroundWithBorder,
+  COVER_PALETTE_PICKERS, COVER_PALETTE_LABELS,
 } from '../../src/scripts/cover-border.js';
 
 let pass = 0, fail = 0;
@@ -52,6 +53,31 @@ say('\n1. THE PALETTE, STATED ONCE\n');
     'a value that is not a colour is refused, not rendered');
   ok(!isDefaultPalette(['#101010', '#5c3091', '#76766f']),
     'a customer palette is recognised as not the default');
+}
+
+/* ------------------------------------- 1b. Left and Right, as seen */
+
+say('\n1b. LEFT AND RIGHT ARE AS SEEN ON THE COVER\n');
+{
+  /* Where each region mask actually paints: the share of its coverage on the
+     left half of the cover. The labels must agree with the pixels, not with a
+     guess about which letter comes first. */
+  const leftShare = async (f) => {
+    const { data, info } = await sharp(`${MASK_DIR}/${f}`).extractChannel(0).raw().toBuffer({ resolveWithObject: true });
+    let l = 0, all = 0;
+    for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
+      const v = data[y * info.width + x]; all += v; if (x < info.width / 2) l += v;
+    }
+    return l / all;
+  };
+  const a = await leftShare('region-a.png'), b = await leftShare('region-b.png');
+  ok(b > 0.9 && a < 0.1, 'region B is painted on the left, region A on the right',
+    `left share: A ${(100 * a).toFixed(1)}%, B ${(100 * b).toFixed(1)}%`);
+  const byLabel = Object.fromEntries(COVER_PALETTE_PICKERS.map((p) => [p.label, p]));
+  ok(byLabel.Left.region === 'regionB' && byLabel.Left.index === 2, 'so the Left picker edits region B (artColours[2])');
+  ok(byLabel.Right.region === 'regionA' && byLabel.Right.index === 1, 'and the Right picker region A (artColours[1])');
+  ok(COVER_PALETTE_PICKERS.map((p) => p.label).join() === 'Line work,Left,Right', 'shown Line work, Left, Right');
+  ok(COVER_PALETTE_PICKERS.every((p) => COVER_PALETTE_LABELS[p.index] === p.label), 'and the label list agrees, by place');
 }
 
 /* --------------------------------------------- 2. finding what to replace */

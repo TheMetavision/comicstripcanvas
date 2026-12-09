@@ -93,11 +93,19 @@ const PALETTE_TOKENS: Record<string, string> = {
   '@regionA': COVER_PALETTE.regionA,
   '@regionB': COVER_PALETTE.regionB,
 };
+/* A caption-box fill that names a burst region ({"colour": "@regionA"}) is
+   meant to stay that region's colour, not just start as it. It keeps the
+   region's name as `follow`, so the builder can repaint it whenever the burst
+   changes (product-builder.js, syncBoxFollowers). The colour is still
+   resolved here, as a plain hex the first paint can use. */
+const FOLLOWABLE = new Set(['@regionA', '@regionB']);
 const resolvePaletteTokens = (v: any): any => {
   if (typeof v === 'string') return PALETTE_TOKENS[v] ?? v;
   if (Array.isArray(v)) return v.map(resolvePaletteTokens);
   if (v && typeof v === 'object') {
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, resolvePaletteTokens(x)]));
+    const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, resolvePaletteTokens(x)]));
+    if (typeof v.colour === 'string' && FOLLOWABLE.has(v.colour)) out.follow = v.colour.slice(1);
+    return out;
   }
   return v;
 };

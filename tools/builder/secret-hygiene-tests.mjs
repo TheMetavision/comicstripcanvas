@@ -168,5 +168,18 @@ say('\n4. THE HUMAN-TRIGGERED ROUTES ARE UNDER /admin\n');
   }
 }
 
+say('\nNO PART OF THE STYLE API KEY IN THE LOGS\n');
+{
+  /* describeApiKey logged the first four characters of GOOGLE_AI_API_KEY.
+     Lengths and booleans only: no slice of the key may reach a log line. */
+  const s = fs.readFileSync(path.join(ROOT, 'netlify/functions/_shared/style.mjs'), 'utf8');
+  const body = (s.match(/function describeApiKey\([\s\S]*?\r?\n}\r?\n/) || [''])[0];
+  ok(body.length > 0, 'describeApiKey is still there to check');
+  ok(!/first4|\.slice\(|\.substring\(|\.substr\(|\[0\]|charAt/.test(body),
+    'and it takes no characters of the key, only lengths and booleans');
+  ok(/length/.test(body) && /hasAnyWhitespace/.test(body) && /hasEdgeWhitespace/.test(body),
+    'while the length and whitespace checks stay');
+}
+
 say(`\n${pass} passed, ${fail} failed.`);
 process.exit(fail ? 1 : 0);

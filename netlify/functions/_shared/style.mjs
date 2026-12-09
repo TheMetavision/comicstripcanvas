@@ -205,9 +205,9 @@ export function imageSize(buf) {
    points at the VALUE differing between the two rather than at the key being
    wrong. So: describe the value without ever disclosing it.
 
-   Four characters is enough to tell "AIza…" from an empty string or a quoted
-   one, and is well short of anything usable. Everything else here is a length
-   or a boolean. Nothing in this function may ever widen that. */
+   Lengths and booleans only: no character of the key is ever logged (an
+   earlier version logged the first four, which is part of a secret in a log
+   that others can read). Nothing in this function may ever widen that. */
 const KEY_ENV_VAR = 'GOOGLE_AI_API_KEY';
 
 /* Pinned because Netlify's AI Gateway was intercepting these calls in
@@ -228,7 +228,6 @@ function describeApiKey(raw) {
   return {
     envVar: KEY_ENV_VAR,
     length: s.length,
-    first4: s.slice(0, 4),
     trimmedLength: trimmed.length,
     // A length that changes under trim() is the whole bug, if this is the bug.
     changesUnderTrim: trimmed.length !== s.length,
@@ -298,7 +297,7 @@ export async function styleImage({
 
   /* Logged at construction, every call, because the 401 is intermittent
      between environments rather than reproducible in one. See describeApiKey:
-     length, four characters, and booleans -- never the key.
+     lengths and booleans -- never any of the key.
 
      NOTE on fallbacks: the SDK resolves `options.apiKey ?? env`, reading
      GOOGLE_API_KEY then GEMINI_API_KEY. We always pass apiKey explicitly and

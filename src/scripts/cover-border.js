@@ -53,8 +53,23 @@ export const COVER_PALETTE = {
 /** In the order the pickers show them, darkest first, as the builder always had. */
 export const coverPaletteList = () => [COVER_PALETTE.line, COVER_PALETTE.regionA, COVER_PALETTE.regionB];
 
-/** Labels for the three pickers. */
-export const COVER_PALETTE_LABELS = ['Line work', 'Left', 'Right'];
+/**
+ * The three pickers, in the order they are shown, each naming the place in
+ * coverPaletteList() it edits.
+ *
+ * Left and Right are as seen on the cover: region B (the yellow in the
+ * artwork) is painted on the LEFT, region A (the green) on the RIGHT -- measured
+ * from region-a.png / region-b.png, about 98% of each mask on its own half.
+ * They used to be labelled the other way round, so "Left" changed the right.
+ */
+export const COVER_PALETTE_PICKERS = Object.freeze([
+  Object.freeze({ index: 0, region: 'line', label: 'Line work' }),
+  Object.freeze({ index: 2, region: 'regionB', label: 'Left' }),
+  Object.freeze({ index: 1, region: 'regionA', label: 'Right' }),
+]);
+
+/** Labels by place in coverPaletteList(): line, regionA (right), regionB (left). */
+export const COVER_PALETTE_LABELS = ['Line work', 'Right', 'Left'];
 
 const isHex = (s) => typeof s === 'string' && /^#[0-9a-fA-F]{6}$/.test(s);
 

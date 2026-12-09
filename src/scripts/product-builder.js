@@ -27,7 +27,7 @@
 
 import { PRICES } from '../data/products';
 import {
-  borderMarkup, resolvePalette, coverPaletteList, COVER_PALETTE_LABELS,
+  borderMarkup, resolvePalette, coverPaletteList, COVER_PALETTE_PICKERS,
   BORDER_MASKS_SCREEN,
 } from './cover-border.js';
 /* The arithmetic behind "Link boxes", kept where it can be read and checked --
@@ -980,6 +980,7 @@ export function initProductBuilder() {
       placeLogo();
     }
 
+    syncBoxFollowers();
     T.boxes.forEach((b) => {
       // the path data is in reference units, so it must be scaled as well as placed
       /* data-role so the view pan can tell a box from the scenery around
@@ -1059,7 +1060,50 @@ export function initProductBuilder() {
    */
   let artColours = coverPaletteList();
 
+  /**
+   * Caption-box fills that follow the burst.
+   *
+   * A fill marked `follow: 'regionA'` (from "@regionA" in cover_boxes.json; see
+   * ProductBuilder.astro) takes that burst region's current colour every time
+   * the burst changes, so the box matches the artwork around it. The colour is
+   * written into the fill and onto its path, so the exported scene -- which is
+   * the proof and the print -- carries it as a plain fill: nothing downstream
+   * resolves anything.
+   *
+   * Setting a region by hand in the Boxes panel drops its `follow`, and from
+   * then on that region keeps the colour it was given.
+   */
+  /** A box's region fills as the snapshot and the recipe record them. */
+  function boxFillsRecord(b) {
+    return b.fills ? b.fills.map((f) => ({ colour: f.colour, ...(f.follow ? { follow: f.follow } : {}) })) : null;
+  }
+  /** Put recorded region fills back on a box; anything unrecorded is left as it is. */
+  function restoreBoxFills(box, rec) {
+    if (!box.fills || !Array.isArray(rec)) return;
+    rec.forEach((r, i) => {
+      const f = box.fills[i]; if (!f || !r) return;
+      if (/^#[0-9a-f]{6}$/i.test(String(r.colour))) f.colour = r.colour;
+      if (r.follow === 'regionA' || r.follow === 'regionB') f.follow = r.follow; else delete f.follow;
+    });
+  }
+
+  function syncBoxFollowers() {
+    if (!T || !T.boxes) return;
+    const p = resolvePalette(artColours);
+    T.boxes.forEach((b) => {
+      (b.fills || []).forEach((f, i) => {
+        if (!f.follow || !p[f.follow]) return;
+        f.colour = p[f.follow];
+        const n = nodes['b-' + b.id];
+        if (n && n.fills[i]) n.fills[i].setAttribute('fill', f.colour);
+        const ci = document.getElementById(`boxfill-${b.id}-${i}`);
+        if (ci) ci.value = f.colour;
+      });
+    });
+  }
+
   function repaintArt() {
+    syncBoxFollowers();
     if (!nodes.borderRects) return;
     const p = resolvePalette(artColours);
     const fills = [p.regionA, p.regionB, p.line];
@@ -1075,10 +1119,13 @@ export function initProductBuilder() {
   function buildArtPickers() {
     const box = $('artColours'); if (!box) return;
     box.innerHTML = '';
-    artColours.forEach((c, i) => {
-      const ci = document.createElement('input'); ci.type = 'color'; ci.value = c;
-      ci.className = 'b-colour';
-      ci.title = COVER_PALETTE_LABELS[i] || ('Area ' + i);
+    /* Shown Line work, Left, Right; each picker edits its own place in
+       artColours ([line, regionA, regionB]), whatever order it is shown in. */
+    COVER_PALETTE_PICKERS.forEach(({ index: i, region, label }) => {
+      if (i >= artColours.length) return;
+      const ci = document.createElement('input'); ci.type = 'color'; ci.value = artColours[i];
+      ci.className = 'b-colour'; ci.dataset.region = region;
+      ci.title = label;
       const cap = document.createElement('span');
       cap.className = 'b-cap';
       cap.textContent = ci.title; box.appendChild(cap);
@@ -3281,6 +3328,7 @@ export function initProductBuilder() {
       boxes: (T.boxes || []).map((b) => ({
         id: b.id, dx: num(b.dx), dy: num(b.dy),
         fillColour: b.fillColour || null, shadowColour: b.shadowColour || null,
+        fills: boxFillsRecord(b),
       })),
       /* Panels: the crop and the choice, never the files behind them. A panel
          that has been cleared is recorded as absent, and its object waits in
@@ -3342,6 +3390,7 @@ export function initProductBuilder() {
         box.dx = b.dx; box.dy = b.dy;
         if (b.fillColour) box.fillColour = b.fillColour;
         if (b.shadowColour) box.shadowColour = b.shadowColour;
+        restoreBoxFills(box, b.fills);
       }
 
       /* Panels. An entry that was cleared comes back from the side table --
@@ -4237,9 +4286,12 @@ export function initProductBuilder() {
       const regions = b.fills || [{ colour: b.fillColour }];
       regions.forEach((r, i) => {
         const ci = document.createElement('input'); ci.type = 'color'; ci.value = r.colour;
-        ci.className = 'b-colour';
+        ci.className = 'b-colour'; ci.id = `boxfill-${b.id}-${i}`;
         ci.title = regions.length > 1 ? `Region ${i + 1}` : 'Box colour';
+        if (r.follow) ci.title += ' (follows the burst until you change it)';
         const go = () => {
+          /* A colour chosen here wins: this region stops following the burst. */
+          if (r.follow) { delete r.follow; ci.title = ci.title.replace(/ \(follows.*$/, ''); }
           r.colour = ci.value; if (!b.fills) b.fillColour = ci.value;
           nodes['b-' + b.id].fills[i].setAttribute('fill', ci.value);
         };
@@ -4682,6 +4734,10 @@ export function initProductBuilder() {
       boxes: T.boxes.map((b) => ({
         id: b.id, offset: { x: Math.round(b.dx), y: Math.round(b.dy) },
         fillColour: b.fillColour, keyLineColour: b.shadowColour,
+        /* A multi-region box's colours, and which still follow the burst.
+           Recorded so a design reopened for Customise or Replace artwork comes
+           back with the fills it was saved with. */
+        ...(b.fills ? { fills: boxFillsRecord(b) } : {}),
       })),
       logo: T.logo ? {
         custom: T.logo.custom || null, slot: [T.logo.x, T.logo.y, T.logo.width, T.logo.height],
@@ -6067,6 +6123,11 @@ export function initProductBuilder() {
       if (b.offset) { box.dx = b.offset.x || 0; box.dy = b.offset.y || 0; }
       if (b.fillColour) box.fillColour = b.fillColour;
       if (b.keyLineColour) box.shadowColour = b.keyLineColour;
+      /* A design saved before box fills were recorded was saved with the
+         template's own fills, which never followed anything: pin them, so
+         reopening it cannot repaint its caption box to match its burst. */
+      if (box.fills && !Array.isArray(b.fills)) box.fills.forEach((f) => { delete f.follow; });
+      restoreBoxFills(box, b.fills);
     }
     /* Absent on every design drawn before this existed, which reads as
        unlinked -- the behaviour those designs were made with. */
@@ -6730,16 +6791,19 @@ export function initProductBuilder() {
 
       /**
        * A burst colour. On a solid-colour template that is setBg(). On the
-       * Classic cover the burst is the border's two regions (Left, Right), so a
-       * hex -- or a [left, right] pair -- goes through those two pickers.
+       * Classic cover the burst is the border's two regions, so a hex -- or a
+       * [left, right] pair, as seen on the cover -- goes through the Left and
+       * Right pickers (region B is drawn on the left, region A on the right).
        */
       setBg(hex) {
         const pair = Array.isArray(hex) ? hex : [hex, hex];
         if (!pair.every((h) => HEX.test(String(h)))) throw new Error(`Not a #rrggbb colour: ${pair.join(' / ')}`);
         if (T.bg && T.bg.type === 'colour') { setBg(pair[0]); return { colour: bg }; }
-        const pickers = [...(($('artColours') || root).querySelectorAll('input[type="color"]'))];
-        if (!(T.bg && T.bg.tintable) || pickers.length < 3) throw new Error(`Template ${TK} has no burst colour to set`);
-        [[1, pair[0]], [2, pair[1]]].forEach(([i, h]) => { pickers[i].value = h; fire(pickers[i], 'input'); });
+        const box = $('artColours') || root;
+        const picker = (region) => box.querySelector(`input[type="color"][data-region="${region}"]`);
+        const left = picker('regionB'), right = picker('regionA');
+        if (!(T.bg && T.bg.tintable) || !left || !right) throw new Error(`Template ${TK} has no burst colour to set`);
+        [[left, pair[0]], [right, pair[1]]].forEach(([el, h]) => { el.value = h; fire(el, 'input'); });
         return { colours: artColours.slice() };
       },
 

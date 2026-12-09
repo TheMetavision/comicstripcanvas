@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { productSlug } from '../../netlify/functions/_shared/slug.mjs';
 import { CATEGORY_FOR_TEMPLATE } from '../../netlify/functions/_shared/catalogue-category.mjs';
+import { geom, faceBox, pageBox } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
 import { slugFor } from './_cli.mjs';
 /* The meta description is shared with tools/fix-meta-descriptions.mjs, so a
    new product and the backfilled ones say the same, true thing. */
@@ -145,8 +147,9 @@ export function textFieldsFor(row) {
 /**
  * "auto" -> a pair from COMIC_PALETTE chosen against the cut-out's hues;
  * "sample" -> the builder's own "Take colours from photo"; "#rrggbb" -> both
- * burst regions; "#rrggbb/#rrggbb" -> left and right; empty -> leave the
- * template's colours.
+ * burst regions; "#rrggbb/#rrggbb" -> left and right AS SEEN on the cover
+ * (the studio's setBg puts the first on the Left picker, region B, and the
+ * second on the Right, region A); empty -> leave the template's colours.
  */
 export function parseBurst(cell) {
   const v = String(cell ?? '').trim();
@@ -293,7 +296,8 @@ export function rankPairs(bins, palette = COMIC_PALETTE) {
  * least PAIR_MIN_GAP apart); the slug's hash picks one of them -- in rank
  * order, so the list is the same every run -- never the row's place in the
  * sheet. So a given cover always gets the same colours. When nothing
- * qualifies, the best-scoring pair is used. The better half goes on the left.
+ * qualifies, the best-scoring pair is used. The better half goes on the left,
+ * as seen on the cover: `left` and `right` go to setBg in that order.
  */
 export function chooseBurst(bins, { slug = '', palette = COMIC_PALETTE } = {}) {
   const { pairs, scored } = rankPairs(bins, palette);
@@ -363,6 +367,94 @@ export function parseOverrides(row) {
     out[key] = n;
   }
   return out;
+}
+
+/* ------------------------------------------------------------- bleed */
+
+/**
+ * Wherever the source photo cuts the subject off -- the bottom, usually, and
+ * sometimes a side -- the cut-out must run past the trim, or the cover shows
+ * a straight edge inside the front of the canvas. The automatic placement has
+ * always kept the bottom past the page; this is the same rule for every row,
+ * override rows included, and for the sides as well as the bottom.
+ *
+ * COVER_BLEED_WRAP_IN is how far past the trim that is, in inches of wrap.
+ * 0 = the trim itself, which is what the automatic placement aims at. The
+ * gallery wrap (WRAP.gallery, 2.5 in) would hide the edge down the sides of a
+ * gallery canvas too, but at the Small size that is 1208 canvas units past the
+ * bottom of the page, and 14 of the 20 auto-placed covers on record stop short
+ * of it -- so the target stays at the trim until that is decided, and every
+ * row reports its gallery shortfall alongside (bleed.gallery).
+ */
+export const COVER_BLEED_WRAP_IN = 0;
+const COVER_CANVAS = Object.freeze({ width: 4200, height: 5800 });
+
+/**
+ * The lines a cut edge must reach, in cover canvas units: the face (trim)
+ * plus `wrapIn` of wrap, taken at whichever cover size needs the most -- so
+ * no size shows the edge.
+ */
+export function coverBleedTarget(wrapIn = COVER_BLEED_WRAP_IN, canvas = COVER_CANVAS) {
+  let left = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const z of builderSizes('portrait')) {
+    const g = geom(canvas, { w: z.w, h: z.h }, 'fill', wrapIn);
+    const b = wrapIn ? pageBox(canvas, g) : faceBox(canvas, g);
+    left = Math.min(left, b.left); right = Math.max(right, b.right); bottom = Math.max(bottom, b.bottom);
+  }
+  return { left, right, bottom, wrapIn };
+}
+
+/** The share of an edge's pixels that must be opaque for the subject to count as cut there. */
+export const CUT_EDGE_MIN = 0.01;
+
+/**
+ * Which edges of a cut-out the subject is cut off at: the opaque pixels
+ * (alpha >= 128) in the outermost two rows or columns, as a share of that
+ * edge's length. The top is not checked -- the masthead covers it.
+ *
+ * @param {Uint8Array} data  RGBA, row-major   @param {number} w @param {number} h
+ * @returns {{bottom: boolean, left: boolean, right: boolean, share: {bottom, left, right}}}
+ */
+export function cutEdges(data, w, h, { min = CUT_EDGE_MIN, band = 2 } = {}) {
+  const op = (x, y) => data[(y * w + x) * 4 + 3] >= 128;
+  const count = (fn, n) => { let c = 0; for (let i = 0; i < n; i++) if (fn(i)) c++; return c / n; };
+  const across = (y0) => count((x) => [...Array(band).keys()].some((d) => op(x, y0 - d)), w);
+  const down = (x0, dir) => count((y) => [...Array(band).keys()].some((d) => op(x0 + dir * d, y)), h);
+  const share = { bottom: across(h - 1), left: down(0, 1), right: down(w - 1, -1) };
+  return { bottom: share.bottom >= min, left: share.left >= min, right: share.right >= min, share };
+}
+
+/**
+ * How far each cut edge of the placed cut-out stops short of the target, in
+ * canvas units (0 = it reaches). The cut is the source image's own edge, so
+ * on a padded copy it sits `pad` in from the drawn image's edge.
+ *
+ * @param {{x,y,w,h}} image   the drawn image on the canvas (imageRect)
+ * @param {number} natW       the drawn image's pixel width
+ * @param {{bottom,left,right}} cut   cutEdges() of the ORIGINAL cut-out
+ * @param {{left,right}} [pad]        transparent pixels added on each side
+ * @param {number} [origW]            the original's pixel width (padded copies)
+ */
+export function bleedShortfall({ image, natW, cut, pad = null, origW = null, target = coverBleedTarget() }) {
+  const k = image.w / natW;
+  const padL = pad ? pad.left || 0 : 0;
+  const lines = {
+    bottom: image.y + image.h,
+    left: image.x + padL * k,
+    right: image.x + (padL + (origW ?? natW)) * k,
+  };
+  const short = {
+    bottom: cut.bottom ? Math.max(0, target.bottom - lines.bottom) : 0,
+    left: cut.left ? Math.max(0, lines.left - target.left) : 0,
+    right: cut.right ? Math.max(0, target.right - lines.right) : 0,
+  };
+  const worst = Object.entries(short).filter(([, v]) => v > 0.5).sort((a, b) => b[1] - a[1]);
+  return {
+    ok: !worst.length, short, lines, target,
+    reason: worst.length
+      ? 'the cut-out ' + worst.map(([e, v]) => `${e === 'bottom' ? 'bottom' : e + ' edge'} ends ${Math.round(v)} units inside the ${target.wrapIn ? `trim + ${target.wrapIn} in wrap` : 'trim'} (at ${Math.round(lines[e])}, needs ${Math.round(target[e])})`).join('; ')
+      : null,
+  };
 }
 
 export const isApproved = (row) => /^true$/i.test(String(row.Approved ?? '').trim());

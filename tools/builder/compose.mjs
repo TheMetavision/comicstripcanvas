@@ -67,7 +67,9 @@ import {
   KINDS, kindOf, readKindSheet, titleOf, iconTemplateFor, resolveIconArt, iconText, iconColours,
   ICON_DEFAULTS, planIconPlacement, faceSet, smallText, parseBoxColour, artworkColours, strongestHue,
   sniffImage, dropName, resolveSceneImages,
+  coverBleedTarget, cutEdges, bleedShortfall,
 } from './compose-lib.mjs';
+import { WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { padForFace, COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 import {
   STRIP_PANELS, listStills, pickStills, picksFileFor, writePicks, readPicks, parsePanelsCell, styledFor,
@@ -308,6 +310,14 @@ export async function readArtworkColours(file) {
     .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   return artworkColours(data, info.width, info.height);
 }
+
+/** cutEdges() of a cut-out file, read whole (a palette PNG's tRNS included), with its size. */
+export async function readCutEdges(file) {
+  const sharp = require('sharp');
+  const { data, info } = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { ...cutEdges(data, info.width, info.height), width: info.width, height: info.height };
+}
+const roundAll = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v) : v]));
 
 /** The burst for a row, decided here where it is the sheet's choice and not the builder's. */
 export async function resolveBurst(burst, cutoutPath, slug = '') {
@@ -1074,6 +1084,28 @@ export async function main(argv, {
           overridden: Object.keys(overrides),
         };
         rec.colours = built.colours;
+
+        /* The cut edge must run past the trim -- for every row, override rows
+           included (their placement is the sheet's, and nothing else checks
+           it), and for a side the source photo cuts the subject at as well as
+           the bottom. See bleedShortfall. */
+        {
+          const cut = await readCutEdges(art.cutoutPath);
+          const used = rec.padding && rec.padding.used ? rec.padding : null;
+          const args = { image: built.fit.image, natW: built.placed.natW, cut,
+            pad: used, origW: used ? cut.width : null };
+          const b = bleedShortfall({ ...args, target: coverBleedTarget() });
+          const g = bleedShortfall({ ...args, target: coverBleedTarget(WRAP.gallery) });
+          rec.bleed = { cut: { bottom: cut.bottom, left: cut.left, right: cut.right }, ok: b.ok,
+            short: roundAll(b.short), lines: roundAll(b.lines), target: roundAll(b.target),
+            gallery: { ok: g.ok, short: roundAll(g.short), target: roundAll(g.target) } };
+          if (!b.ok) {
+            needsPlacement = true;
+            rec.placementReason = rec.placement === 'needs-placement' && rec.placementReason
+              ? `${rec.placementReason}; ${b.reason}` : b.reason;
+            rec.placement = 'needs-placement';
+          }
+        }
         if (session.problems.length) rec.pageProblems = session.problems.slice(0, 8);
         }
 
@@ -1259,6 +1291,8 @@ export async function main(argv, {
             + `${rec.placement}${rec.placement === 'fallback' ? ` (${rec.placementReason})` : ''}`
             + (rec.padding && rec.padding.used ? ` on a padded copy (top ${rec.padding.top}, left ${rec.padding.left}, right ${rec.padding.right})` : '')
             + `, zoom ${rec.fit.zoom}`
+            + (rec.bleed && rec.bleed.ok && !rec.bleed.gallery.ok
+              ? `, bleeds the trim but not a Small gallery wrap (short ${Object.entries(rec.bleed.gallery.short).filter(([, v]) => v > 0).map(([e, v]) => `${e} ${v}`).join(', ')})` : '')
             + (rec.titleNudge ? `, title down ${rec.titleNudge}` : '')
             + (rec.mouthOverlap ? ', title over mouth/chin' : '')
             + (rec.burst.pair ? `, burst ${rec.burst.names ? rec.burst.names.join('/') : rec.burst.pair.join('/')}` : `, burst ${rec.burst.mode}`)

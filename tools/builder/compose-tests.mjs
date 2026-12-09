@@ -45,6 +45,7 @@ import {
 import {
   COMIC_PALETTE, parseTitleColour, subjectHues, chooseBurst, chooseTitle, standOff, contrastRatio,
   rankPairs, slugHash, strongestHue, keyLineFor,
+  coverBleedTarget, cutEdges, bleedShortfall, COVER_BLEED_WRAP_IN,
 } from './compose-lib.mjs';
 import { coverPaletteList } from '../../src/scripts/cover-border.js';
 
@@ -140,12 +141,48 @@ say('\n3. fields, burst colour, overrides');
   ok(!('publisher' in f) && !FIELD_MAP.some(([, id]) => id === 'publisher'), 'publisher is never touched');
   ok(parseBurst('auto').mode === 'auto' && parseBurst('AUTO').mode === 'auto', '"auto" takes colours from the photo');
   ok(JSON.stringify(parseBurst('#AABBCC').value) === '["#aabbcc","#aabbcc"]', 'one hex sets both burst regions');
-  ok(JSON.stringify(parseBurst('aabbcc / #112233').value) === '["#aabbcc","#112233"]', 'two hexes set left and right');
+  ok(JSON.stringify(parseBurst('aabbcc / #112233').value) === '["#aabbcc","#112233"]', 'two hexes set left and right, in that order, as seen on the cover');
   ok(parseBurst('').mode === 'default', 'empty leaves the template colours');
   ok(throws(() => parseBurst('red')), 'anything else is refused');
   ok(JSON.stringify(parseOverrides({ Zoom: '1.3', OffsetX: '-40', OffsetY: '' })) === '{"zoom":1.3,"offsetX":-40}',
     'Zoom / OffsetX / OffsetY are read where present');
   ok(throws(() => parseOverrides({ Zoom: 'big' })), 'a non-number override is refused');
+}
+
+say('\nBLEED: THE CUT EDGE RUNS PAST THE TRIM\n');
+{
+  const t = coverBleedTarget();
+  ok(COVER_BLEED_WRAP_IN === 0 && t.bottom === 5800 && Math.round(t.left) === 167 && Math.round(t.right) === 4033,
+    'the target is the trim: page bottom 5800, the face edges at x 167 and 4033', JSON.stringify(t));
+  const g = coverBleedTarget(2.5);
+  ok(Math.round(g.bottom) === 7008 && Math.round(g.left) === -1042 && Math.round(g.right) === 5242,
+    'the gallery wrap is measured at the size that needs most (Small): bottom 7008, sides -1042 / 5242', JSON.stringify(g));
+
+  /* A 100 x 100 cut-out: opaque from x 20..79 and y 30 down to the bottom row. */
+  const W = 100, H = 100, px = new Uint8Array(W * H * 4);
+  const fill = (x0, x1, y0, y1) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) px[(y * W + x) * 4 + 3] = 255; };
+  fill(20, 79, 30, 99);
+  let c = cutEdges(px, W, H);
+  ok(c.bottom && !c.left && !c.right, 'a subject cut off at the bottom is cut at the bottom only', JSON.stringify(c.share));
+  fill(0, 19, 60, 99);
+  c = cutEdges(px, W, H);
+  ok(c.bottom && c.left && !c.right, 'and an arm running off the left edge cuts the left side too');
+
+  const cut = { bottom: true, left: false, right: false };
+  /* The two personalised examples: bottoms at 5661 and 5717 on a 5800 page. */
+  for (const bottom of [5661, 5717]) {
+    const r = bleedShortfall({ image: { x: 0, y: bottom - 5000, w: 4200, h: 5000 }, natW: 1000, cut });
+    ok(!r.ok && r.short.bottom === 5800 - bottom && /bottom ends \d+ units inside the trim/.test(r.reason),
+      `an override whose bottom stops at ${bottom} is NEEDS PLACEMENT, ${5800 - bottom} short`, r.reason);
+  }
+  ok(bleedShortfall({ image: { x: 0, y: 900, w: 4200, h: 5000 }, natW: 1000, cut }).ok, 'past the page bottom is ok');
+  const side = bleedShortfall({ image: { x: 400, y: 900, w: 3000, h: 5000 }, natW: 1000, cut: { bottom: true, left: true, right: false } });
+  ok(!side.ok && Math.round(side.short.left) === 233 && side.short.right === 0,
+    'a side the subject is cut at must reach the trim as well (an uncut side never counts)', side.reason);
+  const padded = bleedShortfall({ image: { x: -300, y: 900, w: 4800, h: 5000 }, natW: 1200, origW: 1000,
+    pad: { left: 100, right: 100 }, cut: { bottom: true, left: true, right: true } });
+  ok(padded.lines.left === 100 && padded.lines.right === 4100 && padded.ok,
+    'on a padded copy the cut is the original\'s edge (x 100 / 4100), not the padded image\'s (-300 / 4500)', JSON.stringify(padded.lines));
 }
 
 /* ───────────────────────────────────────────── 4. which rows run */

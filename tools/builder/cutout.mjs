@@ -550,23 +550,36 @@ export async function run(argv, deps = {}) {
  * output itself, with a worse filter.
  *
  * For a folder of finished artwork that needs no cutout, use upscale.mjs.
+ *
+ * THE ALPHA. The cutout service sometimes answers with a palette PNG (mode P,
+ * transparency in a tRNS chunk rather than an alpha channel). Real-ESRGAN read
+ * that as plain RGB, so cutout-4k.png came out with no alpha at all and compose
+ * refused it. So the binary is only ever given a true 8-bit RGBA copy; if what
+ * comes back has still lost its alpha, the source's own alpha is scaled up and
+ * put back; and a 4K file that ends up without transparency is an error, never
+ * written as if it were fine.
  */
 export async function upscaleTo4K(inPath, outPath, { upscaler, spawnSync, sharpFn = sharp }) {
+  const rgbaIn = `${outPath}.rgba.png`, tmp = `${outPath}.tmp.png`;
+  const tidy = () => { for (const f of [rgbaIn, tmp]) { try { fs.unlinkSync(f); } catch (e) { /* leave it */ } } };
   try {
     const meta = await sharpFn(inPath).metadata();
     const longest = Math.max(meta.width || 0, meta.height || 0);
     if (!longest) return { error: 'could not read the cutout' };
+    const palette = meta.isPalette === true || meta.paletteBitDepth != null;
     if (longest >= UPSCALE_TARGET) {
-      await sharpFn(inPath).toFile(outPath);
-      return { scale: 1, px: [meta.width, meta.height], note: 'already 4K or larger' };
+      await sharpFn(inPath).ensureAlpha().png().toFile(outPath);
+      return { scale: 1, px: [meta.width, meta.height], note: 'already 4K or larger', ...(await alphaCheck(outPath, sharpFn)) };
     }
+    /* Whatever the cutout is -- palette + tRNS, grey + alpha, 16-bit -- the
+       binary gets four 8-bit channels, which it carries through. */
+    await sharpFn(inPath).ensureAlpha().toColourspace('srgb').png({ palette: false }).toFile(rgbaIn);
     /* Always 4x, never the 2 or 3 that -s also accepts. Every model in the
        portable build is a 4x network; -s 2 runs that same network and then
        downsamples inside the binary, and sharp's Lanczos below does that part
        better. Overshoot, then come down cleanly. */
-    const tmp = `${outPath}.tmp.png`;
     const res = spawnSync(upscaler.bin, [
-      '-i', inPath, '-o', tmp,
+      '-i', rgbaIn, '-o', tmp,
       '-s', String(MODEL_SCALE),
       /* -n and -m are both explicit, and both were bugs by omission. Without
          -n the binary picks realesr-animevideov3, an anime VIDEO model, to
@@ -576,27 +589,51 @@ export async function upscaleTo4K(inPath, outPath, { upscaler, spawnSync, sharpF
       '-n', UPSCALE_MODEL,
       '-m', upscaler.models,
     ], { encoding: 'utf8', windowsHide: true });
-    if (res.error) return { error: res.error.message };
-    if (res.status !== 0) return { error: `${path.basename(upscaler.bin)} exited ${res.status}: ${String(res.stderr || '').slice(0, 160)}` };
+    if (res.error) { tidy(); return { error: res.error.message }; }
+    if (res.status !== 0) { tidy(); return { error: `${path.basename(upscaler.bin)} exited ${res.status}: ${String(res.stderr || '').slice(0, 160)}` }; }
     const up = await sharpFn(tmp).metadata();
     const upLongest = Math.max(up.width || 0, up.height || 0);
-    if (upLongest > UPSCALE_TARGET) {
-      await sharpFn(tmp)
-        .resize(UPSCALE_TARGET, UPSCALE_TARGET, { fit: 'inside', withoutEnlargement: true })
-        .png()
-        .toFile(outPath);
+    let img = sharpFn(tmp);
+    if (upLongest > UPSCALE_TARGET) img = img.resize(UPSCALE_TARGET, UPSCALE_TARGET, { fit: 'inside', withoutEnlargement: true });
+    const { data: rgb, info } = await img.removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    /* The binary's own alpha when it kept one; otherwise the source's,
+       scaled to the same size. */
+    let alphaSrc = 'upscaler';
+    let alpha;
+    if (up.hasAlpha) {
+      let a = sharpFn(tmp);
+      if (upLongest > UPSCALE_TARGET) a = a.resize(UPSCALE_TARGET, UPSCALE_TARGET, { fit: 'inside', withoutEnlargement: true });
+      alpha = await a.extractChannel(3).raw().toBuffer();
     } else {
-      fs.copyFileSync(tmp, outPath);
+      alphaSrc = 'source';
+      alpha = await sharpFn(rgbaIn).extractChannel(3)
+        .resize(info.width, info.height, { fit: 'fill', kernel: 'lanczos3' }).raw().toBuffer();
     }
-    try { fs.unlinkSync(tmp); } catch (e) { /* leave it */ }
-    const final = await sharpFn(outPath).metadata();
+    await sharpFn(rgb, { raw: { width: info.width, height: info.height, channels: 3 } })
+      .joinChannel(alpha, { raw: { width: info.width, height: info.height, channels: 1 } })
+      .png()
+      .toFile(outPath);
+    tidy();
+    const check = await alphaCheck(outPath, sharpFn);
+    if (check.alphaLost) return { error: `the 4K file has no transparency (input ${palette ? 'palette PNG' : `${meta.channels} channels`})`, ...check };
     return {
-      scale: MODEL_SCALE, px: [final.width, final.height],
+      scale: MODEL_SCALE, px: [info.width, info.height],
       model: UPSCALE_MODEL, upscaler: upscaler.bin,
+      ...(palette ? { input: 'palette PNG, converted to RGBA first' } : {}), alpha: alphaSrc, ...check,
     };
   } catch (e) {
+    tidy();
     return { error: e.message };
   }
+}
+
+/** Does a written file still carry transparency? */
+async function alphaCheck(file, sharpFn) {
+  const m = await sharpFn(file).metadata();
+  if (!m.hasAlpha) return { hasAlpha: false, alphaLost: true };
+  const st = await sharpFn(file).stats();
+  const a = st.channels[st.channels.length - 1];
+  return { hasAlpha: true, alphaMin: a.min, alphaLost: a.min === 255 };
 }
 
 /* pathToFileURL rather than comparing paths: on Windows the two spellings of
