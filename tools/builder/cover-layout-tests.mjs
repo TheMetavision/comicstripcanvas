@@ -21,7 +21,7 @@ import {
   barPolygons, barMarkup, BAR_SPAN, LOGO_RECT, LOGO_ASPECT, LOGO_MARGIN, TITLE, TITLE_OUTLINE, titleField,
   classicFields, MASTHEAD_KEY_SCALE, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
   PANEL_EXTENSION, panelExtensionMarkup, MASTHEAD_GAP, MASTHEAD_DROP, MASTHEAD_KEY, mastheadSpan, barMidAt,
-  DATE_BOXES, DATE_ROLE, BAR_RAW, BAR_KEY_LINE, clampBadge, NAME_PLACEHOLDER,
+  DATE_BOXES, DATE_ROLE, BAR_RAW, BAR_KEY_LINE, clampBadge, NAME_PLACEHOLDER, foldClipMarkup, FOLD_CLIP_ID,
 } from '../../src/scripts/cover-layout.js';
 import {
   placeArt, placeFurniture, planCover, planPicture, faceZone, faceZonesOnCanvas, realFaces, gridOf, estimateFace, MAX_ART_SCALE, MAX_GROW_SCALE,
@@ -40,7 +40,7 @@ import {
   barcodeTag, isBarcodeTag, TAG_ALPHABET,
 } from '../../src/scripts/barcode128.js';
 import { COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
-import { geom, faceBox, WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { geom, faceBox, WRAP, foldClipRect, foldBleedUnits, FOLD_BLEED_MM, reprojectScene, viewBoxFor } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
 import { readFamilies, PART_FILES, FONT_FILES } from '../../netlify/functions/_shared/render.mjs';
 
@@ -95,7 +95,7 @@ say('\n1. masthead: scaled 1.278, the bar edge to edge, the panels inside the tr
   const g16 = builderSizes('portrait').map((z) => geom(COVER_CANVAS, { w: z.w, h: z.h }, 'fill', WRAP.gallery));
   const reach = Math.max(...g16.map((g) => g.dx));
   ok(BAR_SPAN.from <= -reach && BAR_SPAN.to >= COVER_CANVAS.width + reach,
-    'the bar runs past the widest gallery wrap on both sides', `bar ${BAR_SPAN.from}..${BAR_SPAN.to}, wrap reaches ${r1(-reach)}..${r1(COVER_CANVAS.width + reach)}`);
+    'the bar is drawn past the widest gallery wrap on both sides (then clipped at the face, section 17)', `bar ${BAR_SPAN.from}..${BAR_SPAN.to}, wrap reaches ${r1(-reach)}..${r1(COVER_CANVAS.width + reach)}`);
   const bar = barPolygons();
   const xs = bar.blue.map(([x]) => x);
   ok(Math.min(...xs) === BAR_SPAN.from && Math.max(...xs) === BAR_SPAN.to, 'the blue is one band across that whole span');
@@ -807,6 +807,60 @@ say('\n16. full-bleed caption boxes darkened for white text; KA-POW! always a ca
   ok(off.hex === '#19c3ff' && off.box === 'bottom' && off.note === "title colour #a5b7c3 isn't one of the caption colours; used #19c3ff",
     'a hex that is neither is reported and replaced by the auto colour', off.note);
   ok([auto, keepTop, off].every((t) => t.keyLine === '#000000'), 'the key line stays black (the white outline and key line carry the contrast)');
+}
+
+say('\n17. the bar and the 92 panel stop at the front face plus 3 mm: the wrap shows only the burst');
+{
+  ok(/clip-path="url\(#fold-clip\)"/.test(barMarkup()) && /clip-path="url\(#fold-clip\)"/.test(panelExtensionMarkup()) && FOLD_CLIP_ID === 'fold-clip',
+    'the bar and the panel extension are both drawn through the fold clip');
+  for (const z of builderSizes('portrait')) {
+    const g = geom(COVER_CANVAS, { w: z.w, h: z.h }, 'fill', WRAP.gallery), f = faceBox(COVER_CANVAS, g), c = foldClipRect(COVER_CANVAS, g);
+    const b = foldBleedUnits(g), mm = b / g.ppi * 25.4;
+    ok(near(mm, FOLD_BLEED_MM, 1e-9) && near(c.x, f.left - b, 1e-6) && near(c.x + c.width, f.right + b, 1e-6) && near(c.y, f.top - b, 1e-6),
+      `${z.key} (${z.w} in face): the clip is the face plus ${FOLD_BLEED_MM} mm = ${r1(b)} units each side`, `x ${r1(c.x)}..${r1(c.x + c.width)}, top ${r1(c.y)}`);
+  }
+  ok(/<rect data-role="fold-clip"/.test(foldClipMarkup(COVER_CANVAS, geom(COVER_CANVAS, { w: 8, h: 12 }, 'fill', WRAP.gallery))), 'the clip is marked data-role="fold-clip" for the renderer');
+
+  /* Rendered at Small gallery wrap, as the page: magenta for the burst, the bar,
+     the panel extension and the clip. The bar's row and the panel's columns are
+     magenta in the wrap beyond the bleed, blue / red / black inside it. */
+  const g = geom(COVER_CANVAS, { w: 8, h: 12 }, 'fill', WRAP.gallery), c = foldClipRect(COVER_CANVAS, g), b = foldBleedUnits(g);
+  const vb = viewBoxFor(COVER_CANVAS, g).split(' ').map(Number), s = 0.25;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb.join(' ')}" width="${vb[2] * s}" height="${vb[3] * s}">`
+    + `<rect x="${vb[0]}" y="${vb[1]}" width="${vb[2]}" height="${vb[3]}" fill="#FF00FF"/>${foldClipMarkup(COVER_CANVAS, g)}${barMarkup()}${panelExtensionMarkup()}</svg>`;
+  const { data, info } = await render(svg, Math.round(vb[2] * s));
+  const px = (x, y) => { const i = (Math.round((y - vb[1]) * s) * info.width + Math.round((x - vb[0]) * s)) * 3; return [data[i], data[i + 1], data[i + 2]]; };
+  const magenta = ([r, gg, bb]) => r > 200 && gg < 80 && bb > 200;
+  const bar = barPolygons();
+  const rowY = (x) => (bar.blueTopAt(x) + bar.blueBottomAt(x)) / 2;
+  const leak = [];
+  for (let x = vb[0] + 8; x < c.x - 8; x += 8) if (!magenta(px(x, rowY(x)))) leak.push(`left ${Math.round(x)}`);
+  for (let x = c.x + c.width + 8; x < vb[0] + vb[2] - 8; x += 8) if (!magenta(px(x, rowY(x)))) leak.push(`right ${Math.round(x)}`);
+  ok(leak.length === 0, 'none of the bar in the side wraps beyond the bleed: burst only', leak.slice(0, 4).join(', ') || `burst from ${Math.round(vb[0])} to ${r1(c.x)} and ${r1(c.x + c.width)} to ${Math.round(vb[0] + vb[2])}`);
+  const blueIn = [c.x + 6, TRIM.left, 2100, TRIM.right, c.x + c.width - 6].map((x) => px(x, rowY(x)));
+  ok(blueIn.every(([r, gg, bb]) => bb > 150 && r < 80), 'blue right to the end of the bleed on both sides, so no burst shows on the front', blueIn.map((p) => p.join(',')).join(' | '));
+  const at = (x, y) => !magenta(px(x, y));
+  const endX = (from, step) => { let x = from; while (at(x + step, rowY(x + step))) x += step; return x; };
+  const lEnd = endX(2100, -1), rEnd = endX(2100, 1);
+  ok(near(lEnd, c.x, 2 / s) && near(rEnd, c.x + c.width, 2 / s), 'the bar ends at the trim plus the bleed, a clean edge, on both sides', `${lEnd} / ${r1(c.x)}, ${rEnd} / ${r1(c.x + c.width)}`);
+  const ky = [[c.x + 6, (x) => bar.topAt(x) + BAR_KEY_LINE / 2], [c.x + 6, (x) => bar.bottomAt(x) - BAR_KEY_LINE / 2], [c.x + c.width - 6, (x) => bar.topAt(x) + BAR_KEY_LINE / 2], [c.x + c.width - 6, (x) => bar.bottomAt(x) - BAR_KEY_LINE / 2]].map(([x, y]) => px(x, y(x)));
+  ok(ky.every(([r, gg, bb]) => r < 60 && gg < 60 && bb < 60), 'the black key lines, top and bottom, run to both ends', ky.map((p) => p.join(',')).join(' | '));
+  const E = PANEL_EXTENSION, redX = (E.redX0 + E.redX1) / 2;
+  const above = []; for (let y = vb[1] + 8; y < c.y - 8; y += 8) if (!magenta(px(redX, y)) || !magenta(px((E.x0 + E.redX0) / 2, y))) above.push(Math.round(y));
+  ok(above.length === 0, 'none of the 92 panel\'s red or black above the top trim plus the bleed', above.slice(0, 4).join(', ') || `burst from ${Math.round(vb[1])} to ${r1(c.y)}`);
+  const red = px(redX, c.y + 6);
+  ok(red[0] > 200 && red[1] < 80 && red[2] < 80 && near((() => { let y = 0; while (!magenta(px(redX, y - 1))) y -= 1; return y; })(), c.y, 2 / s),
+    'red right up to the top trim plus the bleed, and no further', `${red.join(',')} at ${r1(c.y)}`);
+
+  /* The renderer moves the clip to the printed size; a scene without one is untouched. */
+  const saved = geom(COVER_CANVAS, { w: 16, h: 24 }, 'fill', 0), to = geom(COVER_CANVAS, { w: 8, h: 12 }, 'fill', WRAP.gallery);
+  const scene = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBoxFor(COVER_CANVAS, saved)}" width="3867" height="5800"><defs/>${foldClipMarkup(COVER_CANVAS, saved)}${barMarkup()}</svg>`;
+  const re = reprojectScene(scene, COVER_CANVAS, saved, to);
+  const m = /<rect data-role="fold-clip" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/.exec(re.svg).slice(1).map(Number), want = foldClipRect(COVER_CANVAS, to);
+  ok(re.changed.includes('fold-clip') && near(m[0], want.x, 0.01) && near(m[1], want.y, 0.01) && near(m[2], want.width, 0.01) && near(m[3], want.height, 0.01),
+    'a scene saved at 16 x 24 poster and printed at Small gallery wrap gets the small face\'s clip (3 mm there)', `${m.join(', ')}`);
+  const old = scene.replace(/<clipPath[\s\S]*?<\/clipPath>/, '').replace(/ clip-path="[^"]*"/g, '');
+  ok(!reprojectScene(old, COVER_CANVAS, saved, to).changed.includes('fold-clip'), 'a scene saved before this has no clip and keeps what it had');
 }
 
 say(`\n${pass} passed, ${fail} failed`);

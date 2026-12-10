@@ -206,5 +206,64 @@ if (!fs.existsSync(`${MASK_DIR}/line.png`)) {
     pct.toFixed(3) + '% unexplained');
 }
 
+say('\n5. THE STARBURST LINES REACH THE FRONT OF EVERY COVER\n');
+if (!fs.existsSync(`${MASK_DIR}/line-print.png`)) {
+  say('  SKIPPED — masks not generated');
+} else {
+  /* On a canvas the burst is stretched over the whole sheet, so the front shows
+     the middle of the mask and the wrap its edges. The middle used to be bare:
+     Che's front at Small gallery wrap was flat blue while his wrap was full of
+     lines. Measured on the print mask, in the boxes each size's front and wrap
+     actually take from it. */
+  const { geom, faceBox, WRAP } = await import('../../netlify/functions/_shared/print-geometry.mjs');
+  const { builderSizes } = await import('../../netlify/functions/_shared/sizes.mjs');
+  const { data: L, info } = await sharp(`${MASK_DIR}/line-print.png`).greyscale().raw().toBuffer({ resolveWithObject: true });
+  const MW = info.width, MH = info.height, C = { width: 4200, height: 5800 };
+  const inked = (x0, x1, y0, y1) => {
+    let n = 0, t = 0;
+    for (let y = Math.max(0, Math.round(y0)); y < Math.min(MH, Math.round(y1)); y += 2) {
+      for (let x = Math.max(0, Math.round(x0)); x < Math.min(MW, Math.round(x1)); x += 2) { t++; if (L[y * MW + x] >= 128) n++; }
+    }
+    return t ? n / t : 0;
+  };
+  for (const finish of ['poster', 'standard', 'gallery']) {
+    for (const z of builderSizes('portrait')) {
+      const g = geom(C, { w: z.w, h: z.h }, 'fill', WRAP[finish]), f = faceBox(C, g);
+      /* Canvas units to mask pixels: the burst covers -ex..width+ex. */
+      const k = MW / (C.width + 2 * g.ex), mx = (u) => (u + g.ex) * k, my = (v) => (v + g.ey) * (MH / (C.height + 2 * g.ey));
+      /* The front's outer band, where the burst shows beside a subject: the
+         outer fifth of the face on each side, between the masthead and the caption. */
+      const band = (f.right - f.left) * 0.2;
+      const left = inked(mx(f.left), mx(f.left + band), my(1500), my(4800));
+      const right = inked(mx(f.right - band), mx(f.right), my(1500), my(4800));
+      /* And either side of the middle, clear of the split between the two colours (itself drawn in line work). */
+      const centre = Math.min(inked(mx(900), mx(1650), my(1500), my(4800)), inked(mx(2650), mx(3300), my(1500), my(4800)));
+      ok(left > 0.06 && right > 0.06 && centre > 0.06, `${z.key} ${finish}: line work on the front, left ${(100 * left).toFixed(1)}%, right ${(100 * right).toFixed(1)}%, middle ${(100 * centre).toFixed(1)}%`);
+    }
+  }
+  /* Continuous at the fold: the same mask on both sides, with lines either side. */
+  const g = geom(C, { w: 8, h: 12 }, 'fill', WRAP.gallery), f = faceBox(C, g);
+  const k = MW / (C.width + 2 * g.ex), mx = (u) => (u + g.ex) * k, my = (v) => (v + g.ey) * (MH / (C.height + 2 * g.ey));
+  const inside = inked(mx(f.left), mx(f.left + 150), my(1500), my(4800)), outside = inked(mx(f.left - 150), mx(f.left), my(1500), my(4800));
+  ok(inside > 0.06 && outside > 0.06 && inside / outside > 0.4 && inside / outside < 2.5,
+    'Small gallery wrap: lines just inside the left fold and just outside it, at a like density — no step at the fold', `${(100 * inside).toFixed(1)}% / ${(100 * outside).toFixed(1)}%`);
+
+  /* Rendered with Che's pale-blue pair: black lines on the front, not flat blue. */
+  const masks = { line: dataUri('line-print.png'), regionB: dataUri('region-b-print.png') };
+  const fx = Math.round(mx(f.left)), fw = Math.round(mx(f.right) - mx(f.left)), fy = Math.round(my(f.top)), fh = Math.round(my(f.bottom) - my(f.top));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${fx} ${fy} ${fw} ${fh}" width="${Math.round(fw / 4)}" height="${Math.round(fh / 4)}">`
+    + borderMarkup({ x: 0, y: 0, width: MW, height: MH, colours: ['#040707', '#3f5974', '#94b0c6'], masks }) + '</svg>';
+  const png = new Resvg(svg, { fitTo: { mode: 'width', value: Math.round(fw / 4) } }).render().asPng();
+  const { data, info: pi } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  let dark = 0, pale = 0, deep = 0;
+  for (let i = 0; i < pi.width * pi.height; i++) {
+    const [r, gg, b] = [data[i * 3], data[i * 3 + 1], data[i * 3 + 2]];
+    if (r < 30 && gg < 30 && b < 30) dark++; else if (b > 170) pale++; else if (b > 90) deep++;
+  }
+  const n = pi.width * pi.height;
+  ok(dark / n > 0.06 && pale / n > 0.2 && deep / n > 0.2, 'Che\'s burst (#94b0c6 / #3f5974) on the Small gallery front: both blues AND the black lines',
+    `lines ${(100 * dark / n).toFixed(1)}%, pale ${(100 * pale / n).toFixed(1)}%, deep ${(100 * deep / n).toFixed(1)}%`);
+}
+
 say(`\n${pass} passed, ${fail} failed.`);
 process.exitCode = fail ? 1 : 0;

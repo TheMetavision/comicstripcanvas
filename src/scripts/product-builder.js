@@ -74,7 +74,7 @@ import { alphaBounds, scaleBounds, fitCutout, placeCover } from './subject-fit.j
    art's and the furniture's automatic placement, and the barcode. All three
    are pure modules shared with compose and the tests. */
 import {
-  classicFields, barMarkup, barPolygons, panelExtensionMarkup, PANEL_RECT, STAMP_RECT, LOGO_RECT, BADGE, BARCODE,
+  classicFields, barMarkup, barPolygons, panelExtensionMarkup, foldClipMarkup, PANEL_RECT, STAMP_RECT, LOGO_RECT, BADGE, BARCODE,
   FURNITURE_DEFAULT, TITLE, TITLE_OUTLINE, PART_SOURCE, DATE_BOXES, clampBadge, NAME_PLACEHOLDER,
 } from './cover-layout.js';
 import {
@@ -1566,7 +1566,9 @@ export function initProductBuilder() {
    */
   function drawClassic() {
     /* The bar, then the 92 panel's run up to the top, both vector. */
-    const parsed = new DOMParser().parseFromString(`<svg xmlns="${SVGNS}">${barMarkup()}${panelExtensionMarkup()}</svg>`, 'image/svg+xml');
+    /* Through the fold clip: both stop at the front face plus 3 mm at this size. */
+    const g = geom();
+    const parsed = new DOMParser().parseFromString(`<svg xmlns="${SVGNS}">${foldClipMarkup(g.c, g)}${barMarkup()}${panelExtensionMarkup()}</svg>`, 'image/svg+xml');
     for (const el of [...parsed.documentElement.childNodes]) svg.appendChild(document.importNode(el, true));
     const part = (name, r, parent = svg) => {
       const im = mk('image', {

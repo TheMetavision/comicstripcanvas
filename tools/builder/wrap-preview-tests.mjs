@@ -10,7 +10,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { foldLines, artFromRunLogs, renderWrap, previewJpg, main } from './wrap-preview.mjs';
 import { REPO, DIST, startServer } from './compose.mjs';
-import { geom, viewBoxFor, FIT } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { geom, viewBoxFor, FIT, foldBleedUnits } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { barMarkup, barPolygons, panelExtensionMarkup, foldClipMarkup, PANEL_EXTENSION, COVER_CANVAS } from '../../src/scripts/cover-layout.js';
 import { readDpi } from '../../netlify/functions/_shared/print-file.mjs';
 
 const sharp = createRequire(path.join(REPO, 'package.json'))('sharp');
@@ -73,6 +74,48 @@ if (!fs.existsSync(path.join(DIST, 'fonts'))) {
     let magenta = 0;
     for (let y = 0; y < pv.info.height; y += 5) { const i = (y * pv.info.width + lx) * 3; if (pv.data[i] > 180 && pv.data[i + 1] < 90 && pv.data[i + 2] > 180) magenta++; }
     ok(pm.width === 1000 && pm.format === 'jpeg' && magenta > 20, 'the preview is a 1000 px JPG with the left fold drawn where the face begins', `${pm.width}x${pm.height}, ${magenta} fold samples`);
+  } finally { await server.close(); }
+}
+
+say('\n3. the masthead stops at the front face: Small gallery wrap shows burst on the sides and top');
+if (!fs.existsSync(path.join(DIST, 'fonts'))) {
+  fail++; say('  FAIL  no build — run npm run build');
+} else {
+  /* A Classic cover's top as the builder now draws it, saved at the 16 x 24
+     poster: the burst (green here, stretched into the wrap like the real one),
+     the bar and the 92 panel's extension through the fold clip. */
+  const canvas = COVER_CANVAS, saved = geom(canvas, { w: 16, h: 24 }, FIT.cover, 0);
+  const scene = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBoxFor(canvas, saved)}" width="3867" height="5800">
+    <rect x="0" y="0" width="4200" height="5800" fill="#00c000" data-role="bg-colour"/>
+    <image href="{{IMAGE:art}}" x="1800" y="2600" width="600" height="600"/>
+    ${foldClipMarkup(canvas, saved)}${barMarkup()}${panelExtensionMarkup()}</svg>`;
+  const recipe = { template: 'cover', canvas, panels: [{ id: 'art', image: 'a.png' }],
+    output: { format: 'poster', sizeKey: 'large', faceInches: [16, 24], wrapInches: 0, fileInches: [16, 24] } };
+  const art = path.join(TMP, 'a3.png');
+  await sharp({ create: { width: 60, height: 60, channels: 3, background: '#ffff00' } }).png().toFile(art);
+  const server = await startServer({ mode: 'stub' });
+  try {
+    const r = await renderWrap({ sceneSvg: scene, recipe, images: { art }, size: 'small', finish: 'gallery', origin: server.origin });
+    const { data, info } = await sharp(r.png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const to = geom(canvas, { w: 8, h: 12 }, FIT.cover, 2.5);
+    /* Canvas units to print pixels on this sheet. */
+    const k = r.width / (canvas.width + 2 * to.dx), X = (u) => Math.round((u + to.dx) * k), Y = (u) => Math.round((u + to.dy) * k);
+    const at = (u, v) => { const i = (Y(v) * info.width + X(u)) * 3; return [data[i], data[i + 1], data[i + 2]]; };
+    const burst = ([r0, g0, b0]) => g0 > 150 && r0 < 60 && b0 < 60;
+    const bar = barPolygons(), mid = (u) => (bar.blueTopAt(u) + bar.blueBottomAt(u)) / 2;
+    const f = foldLines(r), bleed = foldBleedUnits(to);
+    const faceL = -to.padX, faceR = canvas.width + to.padX;
+    const notBurst = [];
+    for (let u = -to.dx + 10; u < faceL - bleed - 10; u += 10) if (!burst(at(u, mid(u)))) notBurst.push(`left ${Math.round(u)}`);
+    for (let u = faceR + bleed + 10; u < canvas.width + to.dx - 10; u += 10) if (!burst(at(u, mid(u)))) notBurst.push(`right ${Math.round(u)}`);
+    ok(notBurst.length === 0, 'the left and right sides show burst where the bar used to run round them', notBurst.slice(0, 4).join(', ') || `bar row burst outside ${Math.round(faceL - bleed)}..${Math.round(faceR + bleed)}`);
+    const E = PANEL_EXTENSION, cols = [(E.x0 + E.redX0) / 2, (E.redX0 + E.redX1) / 2, (E.redX1 + E.x1) / 2];
+    const up = [];
+    for (const u of cols) for (let v = -to.dy + 10; v < -to.padY - bleed - 10; v += 10) if (!burst(at(u, v))) { up.push(`${Math.round(u)}@${Math.round(v)}`); break; }
+    ok(up.length === 0, 'the top shows burst where the 92 panel used to run up over it', up.join(', ') || 'burst');
+    const blue = at(faceL + 2, mid(faceL + 2)), red = at(cols[1], -to.padY + 2);
+    ok(blue[2] > 150 && blue[0] < 80 && red[0] > 200 && red[1] < 80, 'blue and red still reach the fold, so none of the burst shows on the front', `${blue.join(',')} / ${red.join(',')}`);
+    ok(f.left === 750 && Math.abs(X(faceL) - f.left) <= 1, 'the face edge on the print is the fold line the preview draws', `${X(faceL)} vs ${f.left}`);
   } finally { await server.close(); }
 }
 

@@ -54,6 +54,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
+import { Resvg } from '@resvg/resvg-js';
 import { parseArgs } from './_cli.mjs';
 
 const SPEC = { src: 'string', out: 'string', check: 'boolean', scale: 'number', help: 'boolean' };
@@ -69,6 +70,50 @@ export const STRIP_ROWS = 600;
 export const STRIP_PAD = 8;
 /** Long side of the browser's copies, matching the existing background.png. */
 export const SCREEN_LONG_SIDE = 1200;
+
+/* ------------------------------------------------------- the inner rays */
+
+/**
+ * Starburst rays for the middle of the frame, which the artwork left empty.
+ *
+ * The flattened border was drawn for the old cover, where the art window hid
+ * the middle, so its rays stop about a fifth of the way in and the centre is
+ * bare colour. On a canvas the burst is stretched over the whole sheet, wrap
+ * included, so the front face shows that bare middle and the sides show the
+ * dense edge band: a front with no lines and a wrap full of them (Che at Small
+ * gallery wrap). The new layout's big cut-out leaves even more of the middle
+ * showing.
+ *
+ * So the rays are carried on inward in the same style -- black spikes pointing
+ * at the centre, pointed both ends, widest near the outer end -- spaced evenly
+ * round the frame's edge and seeded, so the asset is the same every time it is
+ * made. A clear middle (INNER_RAYS.rMin of the way out) is kept as the burst's
+ * focus. They are added to the line work, so the front and the wrap are one
+ * mask and meet at the fold without a seam.
+ */
+export const INNER_RAYS = Object.freeze({ count: 380, seed: 20261210, rMin: 0.17, rOutFrom: 0.34, rOutSpan: 0.5, lenFrom: 0.12, lenSpan: 0.2 });
+export function innerRaysSvg(w, h, o = INNER_RAYS) {
+  let seed = o.seed;
+  const rand = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const cx = w / 2, cy = h / 2, per = 2 * (w + h), d = [];
+  const f = (v) => v.toFixed(1);
+  for (let i = 0; i < o.count; i++) {
+    let t = rand() * per, ex, ey;
+    if (t < w) { ex = t; ey = 0; } else if ((t -= w) < h) { ex = w; ey = t; } else if ((t -= h) < w) { ex = w - t; ey = h; } else { ex = 0; ey = h - (t - w); }
+    const dx = ex - cx, dy = ey - cy, R = Math.hypot(dx, dy), c = dx / R, s = dy / R;
+    const rOut = o.rOutFrom + rand() * o.rOutSpan, rIn = Math.max(o.rMin, rOut - (o.lenFrom + rand() * o.lenSpan));
+    const rMid = rOut - (rOut - rIn) * 0.2, hw = (5 + rand() * 11) * (0.5 + rOut) * (w / 4200);
+    const P = (r) => [cx + c * R * r, cy + s * R * r];
+    const [ox, oy] = P(rOut), [mx, my] = P(rMid), [ix, iy] = P(rIn);
+    d.push(`M${f(ox)},${f(oy)}L${f(mx - s * hw)},${f(my + c * hw)}L${f(ix)},${f(iy)}L${f(mx + s * hw)},${f(my - c * hw)}Z`);
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#000"/><path d="${d.join('')}" fill="#fff"/></svg>`;
+}
+/** The inner rays as an 8-bit mask, w x h, antialiased by resvg. */
+export async function innerRaysMask(w, h) {
+  const png = new Resvg(innerRaysSvg(w, h), { fitTo: { mode: 'width', value: w } }).render().asPng();
+  return new Uint8Array(await sharp(png).greyscale().raw().toBuffer());
+}
 
 export const HELP = `
   node tools/builder/extract-border-layers.mjs [options]
@@ -301,6 +346,10 @@ export async function run(argv, deps = {}) {
 
   log(`  regenerating antialiasing at ${scale}x, in strips`);
   const lineMask = await supersampleMask(alpha, w, h, { scale, graded: true, onStrip: (d, t) => { if (d % 3000 === 0 || d === t) log(`    line   ${d}/${t}`); } });
+  /* The rays carried on into the middle the artwork left bare (innerRaysSvg). */
+  const rays = await innerRaysMask(w, h);
+  for (let i = 0; i < lineMask.length; i++) if (rays[i] > lineMask[i]) lineMask[i] = rays[i];
+  log(`  inner rays added: ${INNER_RAYS.count}, seed ${INNER_RAYS.seed}`);
   const bMask = await supersampleMask(filled, w, h, { scale, onStrip: (d, t) => { if (d % 3000 === 0 || d === t) log(`    region ${d}/${t}`); } });
   const aMask = new Uint8Array(w * h);
   for (let i = 0; i < aMask.length; i++) aMask[i] = 255 - bMask[i];

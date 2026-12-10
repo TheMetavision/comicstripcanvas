@@ -164,6 +164,27 @@ export function cutoutClipRect(canvas, g, clip) {
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+/* ─────────────────────────── the fold clip ──────────────────────────────
+ *
+ * The Classic cover's masthead bar and the 92 panel's run up to the top stop
+ * at the front face, not in the wrap: the sides and top of a canvas show only
+ * the burst (or the picture). They are drawn long and clipped to this rect --
+ * the face plus FOLD_BLEED_MM past each edge, so a fold that lands a touch off
+ * shows no burst on the front -- which gives a clean straight end with the key
+ * lines running even right up to it.
+ *
+ * The bleed is physical, 3 mm at every size: worked out from the face's own
+ * canvas units per inch (g.ppi), so it is about 57 units on an 8 in face and
+ * 28 on a 16 in one. reprojectScene recomputes the rect for the face being
+ * printed (data-role="fold-clip"); a scene without one is left as it was.
+ */
+export const FOLD_BLEED_MM = 3;
+export const foldBleedUnits = (g) => FOLD_BLEED_MM / 25.4 * g.ppi;
+export function foldClipRect(canvas, g) {
+  const f = faceBox(canvas, g), b = foldBleedUnits(g);
+  return { x: f.left - b, y: f.top - b, width: f.right - f.left + 2 * b, height: f.bottom - f.top + 2 * b };
+}
+
 /** The viewBox the builder would emit for this geometry. */
 export const viewBoxFor = (canvas, g) =>
   `${-g.dx} ${-g.dy} ${canvas.width + 2 * g.dx} ${canvas.height + 2 * g.dy}`;
@@ -267,6 +288,8 @@ export function reprojectScene(svg, canvas, from, to) {
        finish it was SAVED at onto the finish being printed, which is the
        dependence this field exists to remove. */
     if (get('data-role') === 'cutout-clip') return tag;
+    /* Recomputed below for the face being printed, the same way. */
+    if (get('data-role') === 'fold-clip') return tag;
     const x = get('x'), y = get('y'), w = get('width'), h = get('height');
     if (x === null || y === null || w === null || h === null) return tag;
     if (!(near(x, oldBox.x) && near(y, oldBox.y)
@@ -359,6 +382,17 @@ export function reprojectScene(svg, canvas, from, to) {
       next = next.replace(new RegExp(`\\b${attr}\\s*=\\s*"[^"]*"`), `${attr}="${round2(val)}"`);
     }
     changed.push('cutout-clip');
+    return next;
+  });
+
+  /* ---- the fold clip: the face plus 3 mm at the printed size ---- */
+  out = out.replace(/<rect\b[^>]*\bdata-role="fold-clip"[^>]*>/g, (tag) => {
+    const rect = foldClipRect(canvas, to);
+    let next = tag;
+    for (const [attr, val] of [['x', rect.x], ['y', rect.y], ['width', rect.width], ['height', rect.height]]) {
+      next = next.replace(new RegExp(`\\b${attr}\\s*=\\s*"[^"]*"`), `${attr}="${round2(val)}"`);
+    }
+    changed.push('fold-clip');
     return next;
   });
 

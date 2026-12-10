@@ -36,7 +36,7 @@
  * the 92 panel and the stamp (both reach below the title's top), so a long
  * title shrinks rather than run into either.
  */
-import { geom, faceBox } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { geom, faceBox, foldClipRect } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
 import { CAPTION_KEY } from './cover-text.js';
 
@@ -115,10 +115,10 @@ export const PANEL_EXTENSION = Object.freeze((() => {
     red: '#ED2128', black: '#040707',
   };
 })());
-/** The extension as SVG markup: data-role="panel-extension". */
+/** The extension as SVG markup: data-role="panel-extension", clipped to the face plus 3 mm (FOLD_CLIP_ID). */
 export function panelExtensionMarkup() {
   const e = PANEL_EXTENSION, r = (v) => Math.round(v * 10) / 10, h = r(e.bottom - e.top);
-  return `<g data-role="panel-extension"><rect x="${r(e.x0)}" y="${e.top}" width="${r(e.x1 - e.x0)}" height="${h}" fill="${e.black}"/>`
+  return `<g data-role="panel-extension" clip-path="url(#${FOLD_CLIP_ID})"><rect x="${r(e.x0)}" y="${e.top}" width="${r(e.x1 - e.x0)}" height="${h}" fill="${e.black}"/>`
     + `<rect x="${r(e.redX0)}" y="${e.top}" width="${r(e.redX1 - e.redX0)}" height="${h}" fill="${e.red}"/></g>`;
 }
 
@@ -141,8 +141,21 @@ export const BAR_RAW = Object.freeze({
 export const BAR_KEY_LINE = 36;
 const lineAt = ([a, b], x) => a + b * x;
 
-/** How far the bar is drawn either side: past the widest gallery wrap any size can have. */
+/** How far the bar is drawn either side. It is drawn long and clipped to the
+    front face plus 3 mm (foldClipMarkup), so what prints ends there. */
 export const BAR_SPAN = Object.freeze({ from: -1700, to: 5900 });
+
+/**
+ * The clip the bar and the 92 panel's extension are drawn through: the front
+ * face of the chosen size plus 3 mm past each edge (print-geometry.mjs
+ * foldClipRect), recomputed for each printed size by reprojectScene. Neither
+ * runs into the wrap -- the sides and top show the burst, or the picture.
+ */
+export const FOLD_CLIP_ID = 'fold-clip';
+export function foldClipMarkup(canvas, g) {
+  const c = foldClipRect(canvas, g), r = (v) => Math.round(v * 100) / 100;
+  return `<clipPath id="${FOLD_CLIP_ID}"><rect data-role="fold-clip" x="${r(c.x)}" y="${r(c.y)}" width="${r(c.width)}" height="${r(c.height)}"/></clipPath>`;
+}
 
 /**
  * The bar as three polygons in canvas units: the blue, its black lower edge,
@@ -172,11 +185,11 @@ export function barPolygons(span = BAR_SPAN) {
   };
 }
 
-/** The bar as SVG markup: data-role="masthead-bar" so exports and tests can find it. */
+/** The bar as SVG markup: data-role="masthead-bar" so exports and tests can find it; clipped to the face plus 3 mm. */
 export function barMarkup() {
   const p = barPolygons();
   const d = (pts) => `M${pts.map(([x, y]) => `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`).join('L')}Z`;
-  return `<g data-role="masthead-bar"><path d="${d(p.blue)}" fill="${BAR_RAW.blue}"/>`
+  return `<g data-role="masthead-bar" clip-path="url(#${FOLD_CLIP_ID})"><path d="${d(p.blue)}" fill="${BAR_RAW.blue}"/>`
     + `<path d="${d(p.bottom)}" fill="${BAR_RAW.line}"/><path d="${d(p.top)}" fill="${BAR_RAW.line}"/></g>`;
 }
 
