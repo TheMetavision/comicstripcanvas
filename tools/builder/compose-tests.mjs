@@ -1127,7 +1127,15 @@ if (buildOk) {
       ok(/one of the caption colours/.test(follow.refused || ''), 'a colour that is neither caption colour is refused', follow.refused);
       ok(follow.inputs === 0 && follow.buttons.join() === 'titlebox-top,titlebox-bottom', 'the title colour control offers just the two caption colours', follow.buttons.join(', '));
       ok(lc(follow.handFill.title.colours[0]) === '#336699', 'a caption box recoloured by hand carries the title with it', follow.handFill.title.colours[0]);
-      ok(JSON.stringify(follow.hookRecipe) === JSON.stringify(viaButton), 'textColours does exactly what the top-box button does (whole recipe)');
+      const recipeDiff = [];
+      const walk = (x, y, at) => {
+        if (JSON.stringify(x) === JSON.stringify(y)) return;
+        if (x && y && typeof x === 'object' && typeof y === 'object') {
+          for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) walk(x[k], y[k], `${at}.${k}`);
+        } else recipeDiff.push(`${at}: ${JSON.stringify(x)} vs ${JSON.stringify(y)}`);
+      };
+      walk(follow.hookRecipe, viaButton, 'recipe');
+      ok(!recipeDiff.length, 'textColours does exactly what the top-box button does (whole recipe)', recipeDiff.slice(0, 6).join('; '));
     }
 
     /* ─────────────────────────────── 10. save guards */

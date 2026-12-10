@@ -169,13 +169,14 @@ const isOriginal = (file) =>
 
 export const STAGED_SUFFIX = '.upscale-new';
 export const TMP_SUFFIX = '.upscale-tmp';
+export const RGBA_SUFFIX = '.upscale-rgba';
 
 /* A working file, not artwork. Without this they are picked up as images in
    their own right -- `cat.upscale-new.png` has a .png extension and does not
    end in -original -- and the tool would cheerfully upscale its own scratch. */
 const isWorkFile = (name) => {
   const stem = path.basename(name, path.extname(name)).toLowerCase();
-  return stem.endsWith(STAGED_SUFFIX) || stem.endsWith(TMP_SUFFIX);
+  return stem.endsWith(STAGED_SUFFIX) || stem.endsWith(TMP_SUFFIX) || stem.endsWith(RGBA_SUFFIX);
 };
 
 /** The primary file a staged result belongs to. */
@@ -404,6 +405,12 @@ export function classifyUpscaleFailure(err) {
   return classifyFailure(err);
 }
 
+/** The lowest alpha in a file: 255 means nothing in it is transparent. */
+async function alphaMinOf(file, sharpFn) {
+  const st = await sharpFn(file).stats();
+  return st.channels.length === 4 || st.channels.length === 2 ? st.channels[st.channels.length - 1].min : 255;
+}
+
 /**
  * One file, in place.
  *
@@ -426,6 +433,7 @@ export async function upscaleFile(item, plan, opts) {
 
   const stem = path.join(path.dirname(file), path.basename(file, ext));
   const tmp = `${stem}.upscale-tmp.png`;
+  const rgbaIn = `${stem}${RGBA_SUFFIX}.png`;
   const staged = `${stem}.upscale-new${ext}`;
   const drop = (f) => { try { if (fsFn.existsSync(f)) fsFn.unlinkSync(f); } catch (e) { /* leave it */ } };
 
@@ -437,10 +445,24 @@ export async function upscaleFile(item, plan, opts) {
   try {
     let interim = source;
     let modelMs = 0;
+    /* A transparent file -- a cut-out -- keeps its transparency. Real-ESRGAN
+       reads a palette PNG (transparency in a tRNS chunk, as the cutout service
+       often writes them) as plain RGB and drops it, so the binary is given a
+       true 8-bit RGBA copy, the alpha is put back from the source if the
+       result has lost it anyway, and a result that has lost it is never
+       installed (cutout.mjs's upscaleTo4K does the same). */
+    const srcMeta = /\.png$/i.test(ext) ? await sharpFn(source).metadata() : {};
+    const srcAlphaMin = srcMeta.hasAlpha ? await alphaMinOf(source, sharpFn) : 255;
+    const keepAlpha = srcAlphaMin < 255;
 
     if (plan.action === 'model') {
       const t0 = Date.now();
-      const args = ['-i', source, '-o', tmp, '-n', model, '-s', String(MODEL_SCALE), '-m', models];
+      let modelIn = source;
+      if (keepAlpha) {
+        await sharpFn(source).ensureAlpha().toColourspace('srgb').png({ palette: false }).toFile(rgbaIn);
+        modelIn = rgbaIn;
+      }
+      const args = ['-i', modelIn, '-o', tmp, '-n', model, '-s', String(MODEL_SCALE), '-m', models];
       const res = spawnSync(bin, args, {
         encoding: 'utf8', windowsHide: true, timeout: UPSCALER_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024,
       });
@@ -457,11 +479,26 @@ export async function upscaleFile(item, plan, opts) {
        'inside' would re-derive them and can land a pixel short of the target,
        which is the whole thing we are here to clear. */
     const [w, h] = plan.to;
-    const interimMeta = await sharpFn(interim).metadata();
-    if (interimMeta.width === w && interimMeta.height === h) {
+    /* A 4x pass on a 17-megapixel cut-out is ~270 megapixels: past sharp's
+       default input limit (268M), which is a guard against hostile files, not
+       a property of our own scratch. */
+    const big = (f) => sharpFn(f, { limitInputPixels: false });
+    const interimMeta = await big(interim).metadata();
+    if (keepAlpha) {
+      const rgb = await big(interim).resize(w, h, { kernel: 'lanczos3', fit: 'fill' }).removeAlpha().raw().toBuffer();
+      const kept = interimMeta.hasAlpha && (await alphaMinOf(interim, big)) < 255;
+      const alpha = await big(kept ? interim : source).ensureAlpha().extractChannel(3)
+        .resize(w, h, { kernel: 'lanczos3', fit: 'fill' }).raw().toBuffer();
+      await sharpFn(rgb, { raw: { width: w, height: h, channels: 3 } })
+        .joinChannel(alpha, { raw: { width: w, height: h, channels: 1 } }).png().toFile(staged);
+      if ((await alphaMinOf(staged, sharpFn)) === 255) {
+        drop(staged);
+        throw new Error('the upscaled file lost its transparency; the original is untouched');
+      }
+    } else if (interimMeta.width === w && interimMeta.height === h) {
       fsFn.copyFileSync(interim, staged);
     } else {
-      const pipe = sharpFn(interim).resize(w, h, { kernel: 'lanczos3', fit: 'fill' });
+      const pipe = big(interim).resize(w, h, { kernel: 'lanczos3', fit: 'fill' });
       await (/\.jpe?g$/i.test(ext) ? pipe.jpeg({ quality: 95 }) : /\.webp$/i.test(ext) ? pipe.webp({ quality: 95 }) : pipe.png())
         .toFile(staged);
     }
@@ -476,7 +513,7 @@ export async function upscaleFile(item, plan, opts) {
     await renameWithRetry(staged, file, {
       fsFn, sleepFn, onRetry: onLockRetry ? (info) => onLockRetry({ ...info, file }) : null,
     });
-    drop(tmp);
+    drop(tmp); drop(rgbaIn);
 
     return {
       action: plan.action,
@@ -491,7 +528,7 @@ export async function upscaleFile(item, plan, opts) {
     };
   } catch (err) {
     /* The model's intermediate always goes: it is huge and regenerable. */
-    drop(tmp);
+    drop(tmp); drop(rgbaIn);
 
     if (!stagedReady) {
       /* A partial write is worse than nothing -- left on disk it would look

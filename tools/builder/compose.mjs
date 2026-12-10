@@ -1058,6 +1058,9 @@ export async function main(argv, {
         rec.faceOnCover = built.fit.face || null;
         rec.artScale = built.fit.artScale ?? null;
         rec.artAdjusted = built.fit.adjusted || null;
+        if (built.fit.artGrownFrom && built.fit.artScale) {
+          rec.notes = [...(rec.notes || []), `art grown to ${(+built.fit.artScale).toFixed(2).replace(/0$/, '')}x width to bleed the bottom`];
+        }
         /* Where the badge, caption and barcode went, and the barcode's text. */
         rec.furniture = built.layout ? built.layout.furniture : null;
         rec.barcode = built.layout ? built.layout.barcode : null;

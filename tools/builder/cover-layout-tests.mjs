@@ -24,7 +24,7 @@ import {
   DATE_BOXES, DATE_ROLE, BAR_RAW, BAR_KEY_LINE,
 } from '../../src/scripts/cover-layout.js';
 import {
-  placeArt, placeFurniture, planCover, planPicture, faceZone, faceZonesOnCanvas, realFaces, gridOf, estimateFace,
+  placeArt, placeFurniture, planCover, planPicture, faceZone, faceZonesOnCanvas, realFaces, gridOf, estimateFace, MAX_ART_SCALE, MAX_GROW_SCALE,
   rectHitsPoly, rectPolyDistance, FACE_SPAN, FACE_GAP, FACE_MARGIN, STEP, GAP,
 } from '../../src/scripts/cover-furniture.js';
 import {
@@ -38,6 +38,7 @@ import {
 import {
   encodeB, symbolsB, decodeScanline, barcodeMarkup, barcodeText, ddmmyy, cleanB, QUIET, PATTERNS,
 } from '../../src/scripts/barcode128.js';
+import { COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 import { geom, faceBox, WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
 import { readFamilies, PART_FILES, FONT_FILES } from '../../netlify/functions/_shared/render.mjs';
@@ -242,9 +243,9 @@ const eyesTop = (r, f, natW) => r.y + faceZone(f).y0 * (r.w / natW);
   ok(near(s.x, (4200 - s.w) / 2, 0.5) && s.x <= 0 && s.x + s.w >= 4200, 'and centred, still covering the cover side to side', `x ${r1(s.x)}`);
   ok(eyesTop(s, small.faces[0], 3000) >= tb(0, 4200) + FACE_GAP - 60, 'its face below the title too');
 
-  /* A couple: two faces span 70%. */
+  /* A couple: two faces span 70% (faces tall enough that the earlier fit is the smaller size). */
   const two = { natW: 4000, natH: 4500, bounds: { x0: 200, y0: 500, x1: 3800, y1: 4499, headCx: 2000 },
-    faces: [{ x: 900, y: 1300, w: 800, h: 1000 }, { x: 2200, y: 1100, w: 850, h: 1050 }], cut: { bottom: true, left: true, right: true, top: false } };
+    faces: [{ x: 900, y: 1100, w: 800, h: 1800 }, { x: 2200, y: 1000, w: 850, h: 1850 }], cut: { bottom: true, left: true, right: true, top: false } };
   const c = placeArt(artArgs(two));
   ok(c.ok && c.faces === 2 && near((3050 - 900) * c.w / 4000 / 4200, FACE_SPAN.many, 0.01), 'two faces are placed together and span 70%', `${r1(c.w / 4200)}x`);
   ok(realFaces([{ x: 0, y: 0, w: 1000, h: 1000 }, { x: 100, y: 100, w: 300, h: 300 }, { x: 2000, y: 0, w: 100, h: 100 }]).length === 1,
@@ -258,11 +259,68 @@ const eyesTop = (r, f, natW) => r.y + faceZone(f).y0 * (r.w / natW);
   const lf = placeArt(artArgs(lowFace));
   ok(!lf.ok && /eyes/.test(lf.reason), 'and when hiding it would hide the eyes, NEEDS PLACEMENT with the reason', lf.reason);
 
-  /* A short subject whose bottom would end on the cover is made bigger until it bleeds, or refused. */
-  const short = { natW: 3000, natH: 2000, bounds: { x0: 100, y0: 100, x1: 2900, y1: 1999, headCx: 1500 },
-    faces: [{ x: 900, y: 300, w: 1200, h: 1300 }], cut: { bottom: true, left: false, right: false, top: false } };
+  /* A subject too short to bleed even at 2.5x the cover's width: refused, saying so. */
+  const short = { natW: 3000, natH: 1100, bounds: { x0: 100, y0: 50, x1: 2900, y1: 1099, headCx: 1500 },
+    faces: [{ x: 1000, y: 100, w: 1000, h: 700 }], cut: { bottom: true, left: false, right: false, top: false } };
   const sh = placeArt(artArgs(short));
-  ok(!sh.ok && /above the trim/.test(sh.reason), 'a cut bottom that cannot reach the trim: NEEDS PLACEMENT, saying so', sh.reason);
+  ok(!sh.ok && /above the trim/.test(sh.reason) && /even grown to 2\.5x/.test(sh.reason), 'a cut bottom that cannot reach the trim even grown to 2.5x: NEEDS PLACEMENT, saying so', sh.reason);
+}
+
+/* ───────────────────────────────────────────── 5b. grown to bleed; never smaller than the old fit */
+say('\n5b. the art grows past 1.6x to bleed, is never smaller than the earlier fit, and sizes by the main face');
+{
+  const cut = { bottom: true, left: false, right: false, top: false };
+  const shortArt = (face) => ({ natW: 3000, natH: 2000, bounds: { x0: 100, y0: 100, x1: 2900, y1: 1999, headCx: 1500 }, faces: [face], cut });
+  /* Grow to bleed: the face-span size (1.6x) ends at y ~5086; grown, it bleeds. */
+  const g = placeArt(artArgs(shortArt({ x: 1100, y: 300, w: 900, h: 1300 })));
+  ok(g.ok && g.scale > MAX_ART_SCALE && g.scale <= MAX_GROW_SCALE && g.grownFrom === MAX_ART_SCALE && g.y + g.h >= 5800,
+    'too short to bleed at 1.6x: grown past it until the bottom bleeds', `${g.scale}x from ${g.grownFrom}x, bottom ${r1(g.y + g.h)}`);
+  ok(near(g.x, (4200 - g.w) / 2, 0.5), 'still centred, spilling off both sides', `x ${r1(g.x)}`);
+  const k = g.w / 3000;
+  ok(g.x + 1100 * k >= TRIM.left && g.x + 2000 * k <= TRIM.right, 'and the face is still on the printed page', `${r1(g.x + 1100 * k)}..${r1(g.x + 2000 * k)}`);
+  ok(g.y + faceZone({ x: 1100, y: 300, w: 900, h: 1300 }).y0 * k >= tb(0, 4200) + FACE_GAP - 0.5, 'its eyes still below the title');
+  /* An off-centre face that growing would push past the trim: refused, saying why. */
+  const off = placeArt(artArgs(shortArt({ x: 1400, y: 300, w: 900, h: 1300 })));
+  ok(!off.ok && /face off the printed page at the side/.test(off.reason), 'refused when growing it would put the face off the page', off.reason);
+  /* Never smaller than the earlier Classic fit: the main face as tall as COVER_FACE_FIT.faceH made it. */
+  const tall = { natW: 3000, natH: 4500, bounds: { x0: 100, y0: 300, x1: 2900, y1: 4499, headCx: 1500 }, faces: [{ x: 750, y: 700, w: 1500, h: 1100 }], cut };
+  const o = placeArt(artArgs(tall));
+  const oldScale = 3000 * COVER_FACE_FIT.faceH / 1100 / 4200, spanScale = FACE_SPAN.one / (1500 / 3000);
+  ok(o.ok && oldScale > spanScale && near(o.scale, oldScale, 0.01) && near(1100 * o.w / 3000, COVER_FACE_FIT.faceH, 30),
+    'the default size is at least the earlier fit\'s (the face at the old head-at-target height), even where the face-span target is smaller',
+    `${o.scale}x (old fit ${r1(oldScale)}x, face span ${r1(spanScale)}x), face ${r1(1100 * o.w / 3000)} tall`);
+  const sp = placeArt(artArgs({ ...tall, faces: [{ x: 1200, y: 700, w: 600, h: 1900 }] }));
+  ok(sp.ok && sp.scale >= 3000 * COVER_FACE_FIT.faceH / 1900 / 4200 - 0.01 && near(sp.scale, MAX_ART_SCALE, 0.01),
+    'where the face-span target is bigger, it wins (up to 1.6x): never smaller than either', `${sp.scale}x`);
+  /* Main face only: a face under 60% of the largest is a background person. */
+  const bg = placeArt(artArgs({ ...tall, faces: [...tall.faces, { x: 2400, y: 900, w: 600, h: 600 }] }));
+  ok(bg.ok && bg.faces === 1 && bg.scale === o.scale, 'a background face (under 60% of the main one) changes neither the size nor the count', `${bg.faces} face, ${bg.scale}x`);
+  ok(realFaces([{ x: 0, y: 0, w: 1000, h: 1000 }, { x: 2000, y: 0, w: 650, h: 650 }]).length === 2
+    && realFaces([{ x: 0, y: 0, w: 1000, h: 1000 }, { x: 2000, y: 0, w: 550, h: 550 }]).length === 1, 'the line is 60% of the main face\'s size');
+  ok(faceZonesOnCanvas([...tall.faces, { x: 2400, y: 900, w: 600, h: 600 }], bg, 3000).length === 1, 'and a background face is not protected from the furniture');
+
+  /* Lift before giving up on the caption: a face whose chin reaches the caption at
+     full width is moved up (eyes still below the title, the cut-out still bleeding). */
+  const cols = Math.ceil(4200 / STEP), rows = Math.ceil(5800 / STEP);
+  const gridFor = (r) => {
+    const d = new Uint8Array(cols * rows);
+    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+      const X = (x + 0.5) * STEP, Y = (y + 0.5) * STEP;
+      if (X >= r.x && X <= r.x + r.w && Y >= r.y && Y <= r.y + r.h) d[y * cols + x] = 255;
+    }
+    return gridOf(d, STEP);
+  };
+  const mask = { natW: 3000, natH: 5000, bounds: { x0: 0, y0: 0, x1: 2999, y1: 4999, headCx: 1500 },
+    faces: [{ x: 550, y: 1100, w: 1900, h: 2400 }], cut: { bottom: true, left: true, right: true, top: true, topSpan: [0, 3000] } };
+  const first = placeArt(artArgs(mask));
+  const f0 = placeFurniture({ grid: gridFor(first), zones: faceZonesOnCanvas(mask.faces, first, 3000), titlePoly: TITLE_POLY });
+  const lifted = planCover({ art: artArgs(mask), gridFor, titlePoly: TITLE_POLY });
+  const lk = lifted.art.w / 3000;
+  ok(first.scale === 1 && f0.needsPlacement.includes('caption'), 'where it first lands, no caption spot clears the face', f0.reasons.caption || `y ${r1(first.y)}, chin ${r1(first.y + 3500 * first.w / 3000)}`);
+  ok(lifted.art.ok && !lifted.furniture.needsPlacement.length && lifted.adjusted && lifted.adjusted.lift > 0 && lifted.art.scale === 1,
+    'the art is lifted until the caption clears the face, at full width', JSON.stringify(lifted.adjusted));
+  ok(lifted.art.y + faceZone(mask.faces[0]).y0 * lk >= tb(0, 4200) + FACE_GAP - 0.5 && lifted.art.y + lifted.art.h >= 5800,
+    'eyes still below the title, the cut-out still past the trim', `bottom ${r1(lifted.art.y + lifted.art.h)}`);
 }
 
 /* ───────────────────────────────────────────── 6. the furniture */

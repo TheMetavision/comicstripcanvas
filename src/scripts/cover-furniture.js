@@ -12,13 +12,23 @@
  *    - At least full width and centred: the drawn image is never narrower
  *      than the cover (art width >= COVER_CANVAS.width) and its centre is the
  *      cover's, so a side the photo cuts the subject at runs past both trims.
- *    - Scaled up past full width when the subject is small in its photo,
- *      until its face(s) span FACE_SPAN of the cover's width -- 62% for one
- *      face, 70% for two or more (a couple's heads sit either side of the
- *      burst's centre seam, and at 62% the seam shows as a gap between them).
- *      Those two numbers are the approved mock-up's: Del Boy (one face, 63%
- *      of his photo's width) stays at full width; the wedding couple (two,
- *      50%) and the puppy (one, 43%) go to 1.4x.
+ *    - Never smaller than the earlier Classic fit for the same cut-out: the
+ *      main face as tall as subject-fit.js's head-at-target zoom made it
+ *      (COVER_FACE_FIT.faceH), so a subject is as close-up as it was before
+ *      the new layout.
+ *    - Scaled up past that when the subject is small in its photo, until its
+ *      face(s) span FACE_SPAN of the cover's width -- 62% for one face, 70%
+ *      for two or more (a couple's heads sit either side of the burst's
+ *      centre seam, and at 62% the seam shows as a gap between them). Those
+ *      two numbers are the approved mock-up's: Del Boy (one face, 63% of his
+ *      photo's width) stays at full width; the wedding couple (two, 50%) and
+ *      the puppy (one, 43%) go to 1.4x. That target only ever makes the
+ *      subject bigger, up to MAX_ART_SCALE.
+ *    - Faces under FACE_MIN_SIZE of the largest are background people: they
+ *      count for none of this, and may be cropped or covered.
+ *    - Grown further, up to MAX_GROW_SCALE, when that is the only way the
+ *      bottom bleeds -- centred, spilling off both sides -- as long as the
+ *      main face stays on the printed page.
  *    - The top of the head tucks just under the title (TUCK above the title's
  *      lowest edge, outline included -- where the mock-up's three subjects
  *      sit, their heads' tops at y 772..1042), and
@@ -47,22 +57,27 @@
  *    the furniture is scored over the whole picture.
  */
 import {
-  COVER_CANVAS, SAFE, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
+  COVER_CANVAS, SAFE, TRIM, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
 } from './cover-layout.js';
+import { COVER_FACE_FIT } from './subject-fit.js';
 
 /* ------------------------------------------------------------- art */
 
 export const FACE_SPAN = Object.freeze({ one: 0.62, many: 0.70 });
-export const MAX_ART_SCALE = 1.6;      // times full width
+export const MAX_ART_SCALE = 1.6;      // times full width: as far as the face-span target goes
+export const MAX_GROW_SCALE = 2.5;     // times full width: as far as the art grows to bleed, or for the old fit
+export const SCALE_STEP = 0.05;
 export const TUCK = 380;               // head top this far above the title's lowest edge
 export const FACE_GAP = 60;            // eyes this far below the title's bottom
 /* YuNet's eye landmarks are eye CENTRES; the eye's top is this fraction of the face's height above. */
 export const EYE_HALF = 0.04;
 /* A second face counts only if it is a real one beside the first: at least this
-   share of the largest face's area and not mostly inside it. */
-export const FACE_MIN_SHARE = 0.25;
+   share of the largest face's size (the square root of its area, so a face
+   60% as tall and as wide) and not mostly inside it. A smaller one is a
+   background person: it counts for neither the size nor the face clearance. */
+export const FACE_MIN_SIZE = 0.6;
 
-/** The faces worth placing against: big enough, and not nested inside a bigger one. */
+/** The faces worth placing against, largest (the main face) first: big enough, and not nested inside a bigger one. */
 export function realFaces(faces) {
   const list = (faces || []).filter((f) => f && f.w > 0 && f.h > 0)
     .sort((a, b) => b.w * b.h - a.w * a.h);
@@ -70,7 +85,7 @@ export function realFaces(faces) {
   const big = list[0].w * list[0].h;
   const out = [];
   for (const f of list) {
-    if (f.w * f.h < big * FACE_MIN_SHARE) continue;
+    if (f.w * f.h < big * FACE_MIN_SIZE * FACE_MIN_SIZE) continue;
     const nested = out.some((o) => {
       const ix = Math.max(0, Math.min(o.x + o.w, f.x + f.w) - Math.max(o.x, f.x));
       const iy = Math.max(0, Math.min(o.y + o.h, f.y + f.h) - Math.max(o.y, f.y));
@@ -152,17 +167,22 @@ export function estimateFace(g) {
  */
 export function placeArt({ natW, natH, bounds, faces = [], titleBottom, titleBottomOver = null,
   cut = { bottom: false, left: false, right: false, top: false }, hiddenBelow = () => 0, canvas = COVER_CANVAS,
-  scale: forcedScale = null, lift = 0 }) {
+  scale: forcedScale = null, lift = 0, trim = TRIM }) {
   const W0 = canvas.width;
   const list = realFaces(faces);
-  /* Width: full, or more until the faces span FACE_SPAN of the cover. */
-  let scale = 1;
+  const main = list[0] || null;
+  /* Width: the larger of the earlier Classic fit (the main face at the old
+     head-at-target height) and the face-span target; never below full width. */
+  let scale = 1, base = 1;
   if (forcedScale != null) scale = forcedScale;
   else if (list.length) {
     const fx0 = Math.min(...list.map((f) => f.x)), fx1 = Math.max(...list.map((f) => f.x + f.w));
     const share = (fx1 - fx0) / natW;
     const want = list.length > 1 ? FACE_SPAN.many : FACE_SPAN.one;
-    scale = Math.max(1, Math.min(MAX_ART_SCALE, want / share));
+    const span = Math.min(MAX_ART_SCALE, want / share);
+    const old = Math.min(MAX_GROW_SCALE, (natW * COVER_FACE_FIT.faceH / main.h) / W0);
+    base = Math.max(1, span);
+    scale = +Math.max(base, old).toFixed(2);
   }
   const tb = (x0, x1) => (titleBottomOver ? titleBottomOver(x0, x1) : titleBottom);
   const attempt = (s) => {
@@ -170,6 +190,11 @@ export function placeArt({ natW, natH, bounds, faces = [], titleBottom, titleBot
     /* Across: centred, as in the approved mock-up (all three are centred
        on the cover, whatever their scale). */
     const x = (canvas.width - w) / 2;
+    /* The main face on the printed page: not cut by the trim at either side. */
+    if (main && (x + main.x * k < trim.left - 0.5 || x + (main.x + main.w) * k > trim.right + 0.5)) {
+      return { ok: false, x, y: 0, w, h, scale: s, why: 'side',
+        reason: `at ${s.toFixed(2)}x width the face would run off the printed page at the side` };
+    }
     /* Down: head top TUCK above the title's bottom ... */
     const topImg = bounds ? bounds.y0 : 0;
     const headX0 = x + (bounds ? bounds.x0 : 0) * k, headX1 = x + (bounds ? bounds.x1 + 1 : natW) * k;
@@ -206,9 +231,28 @@ export function placeArt({ natW, natH, bounds, faces = [], titleBottom, titleBot
     return { ok: true, x, y, w, h, scale: s };
   };
   let r = attempt(scale);
-  /* Too short to bleed at the bottom: bigger until it does, as far as allowed. */
   if (forcedScale == null) {
-    for (let s = scale + 0.05; !r.ok && r.why === 'bottom' && s <= MAX_ART_SCALE + 1e-9; s += 0.05) r = attempt(+s.toFixed(2));
+    /* The old fit put the face off the page at the side: back towards the
+       face-span size until it does not. */
+    for (let s = +(scale - SCALE_STEP).toFixed(2); !r.ok && r.why === 'side' && s >= base - 1e-9; s = +(s - SCALE_STEP).toFixed(2)) {
+      r = attempt(s);
+    }
+    /* Too short to bleed at the bottom: bigger until it does, up to
+       MAX_GROW_SCALE, as long as the face stays on the page. */
+    const from = r.scale;
+    let last = r;
+    for (let s = +(from + SCALE_STEP).toFixed(2); last.why === 'bottom' && s <= MAX_GROW_SCALE + 1e-9; s = +(s + SCALE_STEP).toFixed(2)) {
+      last = attempt(s);
+      if (last.ok) { r = { ...last, grownFrom: from }; break; }
+      if (last.why !== 'bottom') {
+        r = { ...r, reason: `${r.reason}; growing it to bleed (${s.toFixed(2)}x) ${last.why === 'side' ? 'would put the face off the printed page at the side'
+          : 'would put the eyes behind the title'}` };
+        break;
+      }
+    }
+    if (!r.ok && r.why === 'bottom' && last.why === 'bottom') {
+      r = { ...r, reason: `${r.reason}, even grown to ${MAX_GROW_SCALE}x width` };
+    }
   }
   return { ...r, lift, faces: list.length };
 }
@@ -534,16 +578,15 @@ export function placeFurniture({ grid = null, zones = [], titlePoly = null, over
 /* How far the art may be lifted, and its scale eased back towards full width,
    to make room for the furniture when the first placement leaves none. A
    0.05 step in scale is weighed as about 100 units of lift. */
-export const LIFT_MAX = 600;
+export const LIFT_MAX = 1000;
 export const LIFT_STEP = 50;
-export const SCALE_STEP = 0.05;
 
 /**
  * The art and the furniture decided together. The art's own placement comes
  * first; only when that leaves one of the three with no legal spot is the art
- * lifted (the head tucks further behind the title) or eased back towards full
- * width -- never below it -- and the nearest arrangement where all three fit
- * is taken. If none does, the art's own placement stands and the furniture
+ * lifted (the head tucks further behind the title, the eyes still below it)
+ * or eased back towards full width -- never below it -- and the nearest
+ * arrangement where all three fit, the cut-out still bleeding, is taken. If none does, the art's own placement stands and the furniture
  * reports NEEDS PLACEMENT for the pieces with nowhere to go.
  *
  * @param {object} a
@@ -574,9 +617,14 @@ export function planCover({ art: artArgs, gridFor, titlePoly, overrides = {}, ke
     }
   }
   tries.sort((a, b) => a.cost - b.cost);
+  const seen = new Set();
   for (const t of tries) {
     const a = placeArt({ ...artArgs, scale: t.s, lift: t.lift });
     if (!a.ok) continue;
+    /* A lift the eyes undo lands where a smaller one did: furnished once. */
+    const key = `${a.scale}:${Math.round(a.y)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     const f = furnish(a);
     if (!f.needsPlacement.length) {
       return { art: a, furniture: f, adjusted: { lift: Math.round(first.y - a.y), scaleFrom: first.scale, scaleTo: t.s } };

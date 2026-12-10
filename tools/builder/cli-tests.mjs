@@ -1438,6 +1438,41 @@ say('\n24. applyMask KEEPS THE MASK\n');
     'clearFraction=' + t2.clearFraction.toFixed(4));
 }
 
+/* ------------------------------- 25. upscale.mjs keeps a cut-out's transparency */
+
+say('\n25. UPSCALE — A CUT-OUT KEEPS ITS TRANSPARENCY\n');
+{
+  const dir = path.join(TMP, 'alpha');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'cutout-art (9).png');
+  /* A palette PNG, transparency in tRNS, as the cutout service writes them: the left half clear. */
+  const W = 400, H = 300, px = Buffer.alloc(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) px.set(x < W / 2 ? [0, 0, 0, 0] : [200, 60, 40, 255], (y * W + x) * 4);
+  await sharp(px, { raw: { width: W, height: H, channels: 4 } }).png({ palette: true }).toFile(file);
+  const m0 = await sharp(file).metadata();
+  /* The binary, faked the way Real-ESRGAN behaves on these files: 4x, alpha gone. */
+  const fourX = await sharp({ create: { width: W * 4, height: H * 4, channels: 3, background: '#c83c28' } }).png().toBuffer();
+  let gaveIt = null;
+  const spawn = (bin, args) => {
+    gaveIt = args[args.indexOf('-i') + 1];
+    fs.writeFileSync(args[args.indexOf('-o') + 1], fourX);
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  const plan = planFor({ width: W, height: H }, 1000);
+  await upscaleFile({ file, rel: path.basename(file) }, plan, {
+    bin: 'realesrgan-ncnn-vulkan', models: dir, model: 'realesrgan-x4plus', target: 1000,
+    spawnSync: spawn, sharpFn: sharp, fsFn: fs, sleepFn: async () => {},
+  });
+  const m1 = await sharp(file).metadata();
+  const raw = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const at = (x, y) => raw.data[(y * raw.info.width + x) * 4 + 3];
+  ok(m0.hasAlpha && (m0.isPalette || m0.paletteBitDepth != null), 'the test file is a palette PNG with transparency', `palette ${m0.paletteBitDepth}`);
+  ok(/\.upscale-rgba\.png$/.test(gaveIt || ''), 'the upscaler is given an RGBA copy, not the palette file', path.basename(gaveIt || ''));
+  ok(Math.max(m1.width, m1.height) === 1000 && m1.hasAlpha, 'the result is at the target and has an alpha channel', `${m1.width}x${m1.height}`);
+  ok(at(50, 150) === 0 && at(m1.width - 50, 150) === 255, 'the clear half is still clear, the subject still opaque (alpha put back from the source)', `${at(50, 150)} / ${at(m1.width - 50, 150)}`);
+  ok(fs.existsSync(originalFor(file)) && !fs.readdirSync(dir).some((n) => /upscale-(rgba|tmp|new)/.test(n)), 'the original is kept beside it, and no scratch is left');
+}
+
 fs.rmSync(TMP, { recursive: true, force: true });
 say(`\n${pass} passed, ${fail} failed.`);
 process.exit(fail ? 1 : 0);

@@ -5308,7 +5308,7 @@ export function initProductBuilder() {
          Its absence on every other design is what keeps those scenes on the
          path that touches nothing. */
       ...(bleeds(CUTOUT_PANEL_OF_COVER) ? { cutoutClip: { ...cutoutClip } } : {}),
-      background: T.bg && T.bg.type === 'colour' ? { colour: bg } : T.bg ? { artColours } : null,
+      background: T.bg && T.bg.type === 'colour' ? { colour: bg } : T.bg ? { artColours: artColours.slice() } : null,
       panels: T.panels.map((p) => {
         const s = state.get(p.id);
         return {
@@ -7378,6 +7378,7 @@ export function initProductBuilder() {
             reason: art && art.ok === false ? art.reason : null,
             faces: art ? art.faces : faces.length,
             artScale: art && art.scale ? +art.scale.toFixed(3) : null,
+            artGrownFrom: art && art.grownFrom ? art.grownFrom : null,
             adjusted: decided ? decided.adjusted : null,
             furniture: this.coverLayout().furniture,
             needsPlacement: decided ? decided.furniture.needsPlacement : [],
