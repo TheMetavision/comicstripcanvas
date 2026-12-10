@@ -57,7 +57,7 @@
  *    the furniture is scored over the whole picture.
  */
 import {
-  COVER_CANVAS, SAFE, TRIM, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
+  COVER_CANVAS, SAFE, TRIM, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles, clampBadge,
 } from './cover-layout.js';
 import { COVER_FACE_FIT } from './subject-fit.js';
 
@@ -511,8 +511,9 @@ export function placeFurniture({ grid = null, zones = [], titlePoly = null, over
   const has = (o, ...ks) => o && ks.every((k) => Number.isFinite(o[k]));
 
   /* Pieces the customer has dragged stay put and are obstacles. */
-  for (const [id, k] of Object.entries(keep)) {
+  for (let [id, k] of Object.entries(keep)) {
     if (!k) continue;
+    if (id === 'badge') k = { ...k, ...clampBadge(k, safe) };
     const dims = id === 'badge' ? BADGE : id === 'barcode' ? BARCODE : CAPTION;
     take(id, { x: k.x, y: k.y, w: dims.w * (k.scale || 1), h: dims.h * (k.scale || 1) });
     out[id] = { ...k, kept: true };
@@ -549,8 +550,14 @@ export function placeFurniture({ grid = null, zones = [], titlePoly = null, over
   /* 3. Badge: the left side, between the title and the caption, 1.0 down to 0.75. */
   if (!out.badge) {
     if (has(overrides.badge, 'x', 'y')) {
-      const s = Number.isFinite(overrides.badge.scale) ? overrides.badge.scale : 1;
-      out.badge = useOverride('badge', overrides.badge, BADGE.w, BADGE.h, s);
+      /* Set by hand (the sheet, the studio): any size in handMin..handMax, but
+         never past the safe margin -- pulled back in, and said so. */
+      const c = clampBadge(overrides.badge, safe);
+      if (c.x !== Math.round(overrides.badge.x) || c.y !== Math.round(overrides.badge.y)
+        || (Number.isFinite(overrides.badge.scale) && c.scale !== +overrides.badge.scale.toFixed(3))) {
+        out.warnings.push(`badge override moved inside the safe margin (${c.x}, ${c.y} at ${c.scale})`);
+      }
+      out.badge = useOverride('badge', c, BADGE.w, BADGE.h, c.scale);
     } else {
       const capTop = out.caption ? out.caption.y : safe.bottom;
       const scales = [];

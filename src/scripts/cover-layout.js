@@ -323,10 +323,32 @@ export function classicFields(fields) {
   });
 }
 
+/** What a customer's name line says until they type their own: wording that asks
+    to be replaced. Left as it is, it counts as no name (the barcode then takes
+    the title and a short random code instead). */
+export const NAME_PLACEHOLDER = 'Your Name';
+
 /* ------------------------------------------------- the three movable pieces */
 
-/** The LAUNCH badge at scale 1, and the scales it may take to fit beside a head. */
-export const BADGE = Object.freeze({ w: PART_SOURCE.badge.w, h: PART_SOURCE.badge.h, minScale: 0.75, maxScale: 1 });
+/** The LAUNCH badge at scale 1, the scales automatic placement may give it to
+    fit beside a head (minScale..maxScale), and the wider range a person may set
+    by hand in the studio or the sheet's LaunchScale (handMin..handMax). */
+export const BADGE = Object.freeze({
+  w: PART_SOURCE.badge.w, h: PART_SOURCE.badge.h, minScale: 0.75, maxScale: 1, handMin: 0.6, handMax: 1.25,
+});
+
+/**
+ * A badge set by hand, kept whole inside the safe margin: the scale into
+ * handMin..handMax, then the corner moved in so all of it is inside. Whole
+ * units and three places, as the recipe records them.
+ */
+export function clampBadge({ x, y, scale }, safe = SAFE) {
+  const s = +Math.min(BADGE.handMax, Math.max(BADGE.handMin, Number.isFinite(scale) ? scale : 1)).toFixed(3);
+  const w = BADGE.w * s, h = BADGE.h * s;
+  const cx = Math.min(Math.max(x, safe.left), safe.right - w);
+  const cy = Math.min(Math.max(y, safe.top), safe.bottom - h);
+  return { x: Math.round(Math.max(cx, safe.left)), y: Math.round(Math.max(cy, safe.top)), scale: s };
+}
 /** The barcode's white box: the old one plus 56 units of white on the left. */
 export const BARCODE = Object.freeze({ w: 441, h: 756 });
 /** The caption box at the size cover_boxes.json draws it (the name box 60 taller than the old 464). */

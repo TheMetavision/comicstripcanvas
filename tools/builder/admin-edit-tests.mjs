@@ -677,5 +677,38 @@ say('\n8. A BROKEN LOAD CANNOT BE SAVED OVER A PAID DESIGN\n');
   } finally { b.close(); }
 }
 
+say('\n9. A CUSTOMER\'S BARCODE CODE COMES BACK WITH THE DESIGN\n');
+{
+  /* A cover left with the name line untouched ("Your Name") gets the title, the
+     date and a short code made once for the design. Reopened, the same code --
+     never a new one, or the barcode on the reprint would not match the order. */
+  const scene = sceneReply();
+  scene.recipe = {
+    ...scene.recipe,
+    layout: 'classic-2',
+    text: [
+      { id: 'title', value: 'KA-POW!' },
+      { id: 'issue-date', value: '10 DEC 2026' },
+      { id: 'caption-2', value: 'Your Name' },
+    ],
+    furniture: {
+      badge: { x: 267, y: 4284, scale: 0.82, auto: true },
+      barcode: { x: 3492, y: 4900, auto: true, text: null, encoded: 'CSC-KAPOW-101226-7QX4', tag: '7QX4' },
+      caption: null,
+    },
+  };
+  const b = await open('admin-tag', { sceneOverride: scene });
+  try {
+    const printed = () => (b.doc.querySelector('[data-role="barcode-text"]') || {}).textContent;
+    ok(printed() === 'CSC-KAPOW-101226-7QX4', 'reopened, the barcode keeps the design\'s own code', printed());
+    const r = await b.recipeOf();
+    ok(r && r.furniture && r.furniture.barcode.tag === '7QX4' && r.furniture.barcode.encoded === 'CSC-KAPOW-101226-7QX4',
+      'and saves it again unchanged', JSON.stringify(r && r.furniture && r.furniture.barcode));
+    const date = b.$('tx-issue-date');
+    if (date) { date.value = '1 JAN 2027'; b.fireOn(date, 'input'); await tick(60); }
+    ok(printed() === 'CSC-KAPOW-010127-7QX4', 'a changed date changes the date part, never the code', printed());
+  } finally { b.close(); }
+}
+
 say(`\n${pass} passed, ${fail} failed.`);
 process.exit(fail ? 1 : 0);

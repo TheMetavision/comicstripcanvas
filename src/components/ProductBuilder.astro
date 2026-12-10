@@ -179,6 +179,15 @@ const builderData = JSON.stringify(resolvePaletteTokens({
     <select id="sizeSel" class="b-select"></select>
 
     <button id="reposition" class="b-btn" aria-pressed="false">Move text</button>
+    {/* The studio's LAUNCH badge size, 60-125%. Shown only in the studio on a
+        Classic cover (product-builder.js syncBadgeSize); customers never get it. */}
+    <span id="badgeSize" class="b-badge-size" hidden>
+      <span class="b-lab">Badge size</span>
+      <button id="badgeSmaller" type="button" class="b-btn" aria-label="Make the LAUNCH badge smaller">&minus;</button>
+      <input id="badgeScale" type="range" min="60" max="125" step="1" value="100" aria-label="LAUNCH badge size, per cent" />
+      <button id="badgeBigger" type="button" class="b-btn" aria-label="Make the LAUNCH badge bigger">+</button>
+      <output id="badgePct" for="badgeScale">100%</output>
+    </span>
     <button id="download" class="b-btn">Download draft</button>
     <button id="copy" class="b-btn b-btn-primary" hidden>Copy recipe</button>
     <button id="help" class="b-btn">How it works</button>
@@ -731,6 +740,10 @@ const builderData = JSON.stringify(resolvePaletteTokens({
     @apply flex-none font-russo text-[11px] uppercase leading-tight tracking-wider text-off-white;
   }
   .csc-builder .b-range { @apply min-w-0 flex-1 accent-comic-red; }
+  .csc-builder .b-badge-size { @apply flex items-center gap-1.5; }
+  .csc-builder .b-badge-size[hidden] { display: none; }
+  .csc-builder .b-badge-size input { @apply w-28 accent-comic-red; }
+  .csc-builder .b-badge-size output { @apply w-10 font-russo text-[11px] text-off-white; }
   .csc-builder .b-colour {
     @apply h-[30px] w-[38px] flex-none cursor-pointer border-[3px] border-black bg-none p-0;
   }

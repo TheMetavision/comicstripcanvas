@@ -324,6 +324,8 @@ if (buildOk) {
        built from (title, name line, date) changes. */
     const pinned = JSON.parse(JSON.stringify(stored));
     pinned.furniture.barcode = { ...pinned.furniture.barcode, text: null, encoded: 'CSC-SAVEDONE-071226' };
+    /* And a badge sized and placed by hand in the studio. */
+    pinned.furniture.badge = { x: 412, y: 3010, scale: 1.17, auto: false };
     sanityStub.docs.set('PROD5', { _id: 'PROD5', _type: 'product', title: 'Pinned barcode', classicSceneId: 'PROD5' });
     studio().set(sceneKey('PROD5', 'classic'), JSON.stringify({
       id: 'PROD5', style: 'classic', svg: made.svg, recipe: pinned, images: { art: artKey('PROD5', 'classic', 'art', 'png') },
@@ -335,9 +337,16 @@ if (buildOk) {
     const kept = await g.page.evaluate(() => {
       const H = window.__cscStudio;
       const before = { layout: H.coverLayout().barcode, printed: (document.querySelector('[data-role="barcode-text"]') || {}).textContent };
+      const badge = { layout: H.coverLayout().furniture.badge, saved: H.exportDesign().recipe.furniture.badge,
+        pct: (document.getElementById('badgePct') || {}).textContent, slider: (document.getElementById('badgeScale') || {}).value };
       H.setText({ title: 'ZAP!' });
-      return { before, after: H.coverLayout().barcode };
+      return { before, badge, after: H.coverLayout().barcode };
     });
+    const bl = kept.badge.layout, bs = kept.badge.saved;
+    ok(bl.x === 412 && bl.y === 3010 && bl.scale === 1.17 && bl.auto === false
+      && JSON.stringify(bs) === JSON.stringify({ x: 412, y: 3010, scale: 1.17, auto: false }),
+    'a badge sized by hand (117%) reopens exactly: place, size, still placed by hand, and saves the same', JSON.stringify(kept.badge));
+    ok(kept.badge.pct === '117%' && kept.badge.slider === '117', 'and the size control shows it', `${kept.badge.pct}, ${kept.badge.slider}`);
     ok(kept.before.layout === 'CSC-SAVEDONE-071226' && kept.before.printed === 'CSC-SAVEDONE-071226', 'a reopened design keeps the barcode it was saved with', JSON.stringify(kept.before));
     ok(kept.after === 'CSC-ZAP-071226', 'until the title it was built from changes', kept.after);
     await g.context.close();

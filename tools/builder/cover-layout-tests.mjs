@@ -21,7 +21,7 @@ import {
   barPolygons, barMarkup, BAR_SPAN, LOGO_RECT, LOGO_ASPECT, LOGO_MARGIN, TITLE, TITLE_OUTLINE, titleField,
   classicFields, MASTHEAD_KEY_SCALE, BADGE, BARCODE, CAPTION, FURNITURE_DEFAULT, mastheadObstacles,
   PANEL_EXTENSION, panelExtensionMarkup, MASTHEAD_GAP, MASTHEAD_DROP, MASTHEAD_KEY, mastheadSpan, barMidAt,
-  DATE_BOXES, DATE_ROLE, BAR_RAW, BAR_KEY_LINE,
+  DATE_BOXES, DATE_ROLE, BAR_RAW, BAR_KEY_LINE, clampBadge, NAME_PLACEHOLDER,
 } from '../../src/scripts/cover-layout.js';
 import {
   placeArt, placeFurniture, planCover, planPicture, faceZone, faceZonesOnCanvas, realFaces, gridOf, estimateFace, MAX_ART_SCALE, MAX_GROW_SCALE,
@@ -37,6 +37,7 @@ import {
 } from '../../src/scripts/cover-colours.js';
 import {
   encodeB, symbolsB, decodeScanline, barcodeMarkup, barcodeText, barcodeName, ddmmyy, cleanB, QUIET, PATTERNS,
+  barcodeTag, isBarcodeTag, TAG_ALPHABET,
 } from '../../src/scripts/barcode128.js';
 import { COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 import { geom, faceBox, WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
@@ -389,6 +390,34 @@ say('\n6. the badge, caption and barcode: off the face, inside the margin, apart
   ok(!overlaps(rect.call(null, 'badge') && { x: K.badge.x, y: K.badge.y, w: BADGE.w * K.badge.scale, h: BADGE.h * K.badge.scale }, kc, GAP - 0.01)
     && !overlaps({ x: K.barcode.x, y: K.barcode.y, w: BARCODE.w, h: BARCODE.h }, kc, GAP - 0.01), 'and the others keep clear of it');
 
+  /* The badge sized by hand: 0.6-1.25 by hand, 0.75-1.0 automatically, never past the safe margin. */
+  ok(BADGE.handMin === 0.6 && BADGE.handMax === 1.25 && BADGE.minScale === 0.75 && BADGE.maxScale === 1,
+    'the badge: 0.6-1.25 by hand, automatic placement still 0.75-1.0');
+  const autoScales = [];
+  for (const [cx, hw] of [[2100, 1700], [1500, 1400], [2700, 2200], [2100, 900]]) {
+    const P = placeFurniture({ grid: subject(cx, hw, 1100, 3900), zones, titlePoly: TITLE_POLY });
+    if (!P.needsPlacement.includes('badge')) autoScales.push(P.badge.scale);
+  }
+  ok(autoScales.length && autoScales.every((s) => s >= 0.75 - 1e-9 && s <= 1 + 1e-9), 'automatic placement chooses only between 0.75 and 1.0', autoScales.join(', '));
+  const big = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { badge: { x: 267, y: 2600, scale: 1.25 } } });
+  const small = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { badge: { x: 267, y: 2600, scale: 0.6 } } });
+  ok(big.badge.scale === 1.25 && big.badge.x === 267 && small.badge.scale === 0.6, 'a hand-set 1.25 and 0.6 are used as given', `${big.badge.scale}, ${small.badge.scale}`);
+  const off = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { badge: { x: 3800, y: 5600, scale: 1.25 } } });
+  const offR = { x: off.badge.x, y: off.badge.y, w: BADGE.w * off.badge.scale, h: BADGE.h * off.badge.scale };
+  ok(inside(offR, SAFE) && off.badge.scale === 1.25 && off.warnings.some((w) => /badge override moved inside the safe margin/.test(w)),
+    'a hand-set place or size that would cross the safe margin is clamped back inside, and said so', `${off.badge.x}, ${off.badge.y} @${off.badge.scale}`);
+  const tooBig = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, overrides: { badge: { x: 267, y: 2600, scale: 2 } } });
+  ok(tooBig.badge.scale === 1.25, 'a scale past the hand range is held at 1.25', String(tooBig.badge.scale));
+  const keptOff = placeFurniture({ grid, zones, titlePoly: TITLE_POLY, keep: { badge: { x: -200, y: 5700, scale: 1.2 } } });
+  ok(inside({ x: keptOff.badge.x, y: keptOff.badge.y, w: BADGE.w * 1.2, h: BADGE.h * 1.2 }, SAFE), 'a dragged badge outside the margin is brought back in too', `${keptOff.badge.x}, ${keptOff.badge.y}`);
+  const c1 = clampBadge({ x: 300, y: 3000, scale: 1.1 });
+  ok(c1.x === 300 && c1.y === 3000 && c1.scale === 1.1, 'clampBadge leaves a badge that is already inside exactly where it is');
+  for (const [x, y, s] of [[-500, -500, 1.25], [9999, 9999, 1.25], [9999, -10, 0.6], [SAFE.right, SAFE.bottom, 0.3]]) {
+    const c = clampBadge({ x, y, scale: s });
+    ok(inside({ x: c.x, y: c.y, w: BADGE.w * c.scale, h: BADGE.h * c.scale }, SAFE) && c.scale >= 0.6 && c.scale <= 1.25,
+      `clampBadge(${x}, ${y} @${s}) → inside the safe margin at ${c.scale}`, `${c.x}, ${c.y}`);
+  }
+
   /* A face that fills the cover leaves nowhere: NEEDS PLACEMENT, naming the piece. */
   const huge = [{ hard: [{ x: 0, y: 1200, w: 4200, h: 4600 }], soft: { x: 0, y: 1200, w: 4200, h: 4600 } }];
   const N = placeFurniture({ grid, zones: huge, titlePoly: TITLE_POLY });
@@ -424,6 +453,15 @@ say('\n7. the barcode: Code 128 set B, unique per cover, scans at the smallest p
   ok(barcodeText(barcodeName('– Olivia & Sam –'), '24 JUL 2026') === 'CSC-OLIVIASAM-240726', 'a customer\'s name line: – Olivia & Sam – on 24 Jul 2026 → CSC-OLIVIASAM-240726');
   ok(barcodeName('— Mary-Jane O\'Neil —') === 'MARYJANEON' && barcodeName('Zoë 2') === 'ZOE2', 'dashes, spaces, & and punctuation dropped, accents folded, the first 10 letters and digits', barcodeName('— Mary-Jane O\'Neil —'));
   ok(barcodeName('– –') === '' && barcodeName('') === '', 'a name line with no letters is empty, so the title is used instead');
+  /* No real name: the title, the date and the design's own short code. */
+  ok(NAME_PLACEHOLDER === 'Your Name' && barcodeName(NAME_PLACEHOLDER) === 'YOURNAME', 'the customer\'s name line starts as "Your Name", wording that asks to be replaced');
+  ok(barcodeText('KA-POW!', '10 DEC 2026', '7QX4') === 'CSC-KAPOW-101226-7QX4', 'no real name: CSC-KAPOW-101226-7QX4');
+  ok(barcodeText('KA-POW!', '10 DEC 2026', 'bad!') === 'CSC-KAPOW-101226' && barcodeText('KA-POW!', '10 DEC 2026', 'O0I1') === 'CSC-KAPOW-101226', 'only a well-formed code is added');
+  const tags = Array.from({ length: 400 }, () => barcodeTag());
+  ok(tags.every((t) => t.length === 4 && isBarcodeTag(t)) && !/[IL01O]/.test(TAG_ALPHABET) && tags.every((t) => !/[IL01O]/.test(t)),
+    'the code: 4 letters and digits, never I, L, O, 0 or 1', tags.slice(0, 6).join(' '));
+  ok(new Set(tags).size > 390, 'and different from one design to the next', `${new Set(tags).size} different in 400`);
+  ok(barcodeTag(() => 0) === 'AAAA' && barcodeTag(() => 0.9999) === '9999', 'a given random source gives the code from it');
   ok(cleanB('Café №5') === 'Caf 5', 'anything set B cannot carry is dropped');
   /* The check digit worked by hand: START B 104 + P 48x1 + J 42x2 + J 42x3 + 1 17x4 + 2 18x5 + 3 19x6
      + C 35x7 = 879, and 879 mod 103 = 55. */
@@ -442,7 +480,8 @@ say('\n7. the barcode: Code 128 set B, unique per cover, scans at the smallest p
      the cover's printed width 3866 units over 2400 px -- then scanned along
      the bars. */
   const layout = { label: { x: 64, y: 85.5, w: 48, h: 585 }, caption: { x: 150, size: 36, family: 'Chewy' }, bars: { x: 186, y: 24, w: 231, h: BARCODE.h - 48 } };
-  for (const text of ['CSC-DELBOY-080981', 'CSC-ANTHONYJOS-151089', barcodeText('wedding-couple', '14 FEB 2026'), barcodeText(barcodeName('– Olivia & Sam –'), '24 JUL 2026')]) {
+  for (const text of ['CSC-DELBOY-080981', 'CSC-ANTHONYJOS-151089', barcodeText('wedding-couple', '14 FEB 2026'), barcodeText(barcodeName('– Olivia & Sam –'), '24 JUL 2026'),
+    barcodeText('KA-POW!', '10 DEC 2026', '7QX4'), barcodeText('anthony-joshua', '15 OCT 1989', 'ZZ9W')]) {
     const { markup, module } = barcodeMarkup({ text, w: BARCODE.w, h: BARCODE.h, bars: layout.bars, caption: layout.caption, labelHref: null, label: null });
     const pxPerUnit = 2400 / (TRIM.right - TRIM.left);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${BARCODE.w} ${BARCODE.h}" width="${BARCODE.w}" height="${BARCODE.h}">${markup}</svg>`;

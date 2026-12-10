@@ -161,7 +161,10 @@ say('\n3b. the Classic layout\'s columns: furniture overrides and the barcode');
     'LaunchX/LaunchY/LaunchScale, CaptionX/CaptionY, BarcodeX/BarcodeY are read per piece', JSON.stringify(all));
   ok(JSON.stringify(parseFurniture({ BarcodeX: '3500', BarcodeY: '4800' })) === '{"barcode":{"x":3500,"y":4800}}', 'each piece on its own');
   ok(throws(() => parseFurniture({ CaptionX: '300' }), /CaptionX and CaptionY go together/), 'an X without its Y is refused');
-  ok(throws(() => parseFurniture({ LaunchX: '20', LaunchY: '3900', LaunchScale: '1.4' }), /outside 0.75..1/), 'a badge scale outside 0.75-1 is refused');
+  ok(throws(() => parseFurniture({ LaunchX: '20', LaunchY: '3900', LaunchScale: '1.4' }), /outside 0.6..1.25/)
+    && throws(() => parseFurniture({ LaunchX: '20', LaunchY: '3900', LaunchScale: '0.55' }), /outside 0.6..1.25/), 'a badge scale outside 0.6-1.25 is refused');
+  ok(parseFurniture({ LaunchX: '20', LaunchY: '3900', LaunchScale: '0.6' }).badge.scale === 0.6
+    && parseFurniture({ LaunchX: '20', LaunchY: '3900', LaunchScale: '1.25' }).badge.scale === 1.25, 'LaunchScale takes the studio\'s range, 0.6 to 1.25');
   ok(throws(() => parseFurniture({ BarcodeX: 'left', BarcodeY: '1' }), /not a number/), 'a non-number is refused');
   ok(barcodeFor({ 'Issue date': '8 SEP 1981' }, 'del-boy') === 'CSC-DELBOY-080981', 'the barcode defaults to CSC-<slug>-<DDMMYY>');
   ok(barcodeFor({ 'Issue date': '8 SEP 1981', Barcode: 'MY-OWN-123' }, 'del-boy') === 'MY-OWN-123', 'a Barcode cell overrides it');
@@ -879,6 +882,7 @@ if (buildOk) {
         const r = await page.evaluate(() => ({
           mode: document.getElementById('csc-builder-root').dataset.mode,
           hook: typeof window.__cscStudio,
+          badgeControl: (() => { const e = document.getElementById('badgeSize'); return e ? (e.hidden ? 'hidden' : 'shown') : 'absent'; })(),
         }));
         await ctx.close();
         return r;
@@ -886,11 +890,13 @@ if (buildOk) {
       const cust = await absent('/store/personalised-book-covers/');
       ok(cust.mode === 'customer' || cust.mode === undefined, 'the customer page mounts the customer builder', String(cust.mode));
       ok(cust.hook === 'undefined', 'and has no hook', cust.hook);
+      ok(cust.badgeControl !== 'shown', 'and no badge size control (the badge stays automatic and draggable)', cust.badgeControl);
       const store = path.join(DIST, 'store');
       const customise = fs.readdirSync(store).find((s) => fs.existsSync(path.join(store, s, 'customise', 'index.html')));
       const cus = await absent(`/store/${customise}/customise/?style=classic`);
       ok(cus.mode === 'customise', `a customise page (${customise}) mounts the customise builder`, cus.mode);
       ok(cus.hook === 'undefined', 'and has no hook', cus.hook);
+      ok(cus.badgeControl !== 'shown', 'nor a badge size control', cus.badgeControl);
 
       /* A customer's barcode comes from the name line, live as they type. */
       const bctx = await browser.newContext();
@@ -901,8 +907,12 @@ if (buildOk) {
       const typed = await bp.evaluate(() => {
         const printed = () => (document.querySelector('[data-role="barcode-text"]') || {}).textContent;
         const type = (id, v) => { const el = document.getElementById(`tx-${id}`); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); return printed(); };
+        const start = { value: document.getElementById('tx-caption-2').value, printed: printed() };
         type('title', 'KA-POW!');
+        const untouched = (type('issue-date', '24 JUL 2026'), printed());
         return {
+          start, untouched,
+          retyped: type('caption-2', '– your name –'),
           name: (type('issue-date', '24 JUL 2026'), type('caption-2', '– Olivia & Sam –')),
           long: type('caption-2', 'Christopher Robinson-Smythe'),
           date: type('issue-date', '1 JAN 2027'),
@@ -916,7 +926,13 @@ if (buildOk) {
       ok(typed.long === 'CSC-CHRISTOPHE-240726', 'it follows the typing, capped at 10 letters, dashes and spaces dropped', typed.long);
       ok(typed.date === 'CSC-CHRISTOPHE-010127', 'and the date', typed.date);
       ok(typed.title === 'CSC-CHRISTOPHE-010127', 'the title does not change it while there is a name', typed.title);
-      ok(typed.empty === 'CSC-ZAP-010127' && typed.emptyTitle === 'CSC-KAPOW-010127', 'an empty name line falls back to the title', `${typed.empty}, ${typed.emptyTitle}`);
+      const TAG = /^CSC-KAPOW-240726-([ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4})$/;
+      const tag = (TAG.exec(typed.untouched) || [])[1];
+      ok(typed.start.value === 'Your Name', 'the name line starts as "Your Name", asking to be replaced', typed.start.value);
+      ok(!!tag && /-[A-Z2-9]{4}$/.test(typed.start.printed), 'left untouched, it is no name: CSC-<title>-<date>-<the design\'s own 4-character code>', `${typed.start.printed} → ${typed.untouched}`);
+      ok(typed.retyped === typed.untouched, 'typing the placeholder back counts as no name too', typed.retyped);
+      ok(typed.empty === `CSC-ZAP-010127-${tag}` && typed.emptyTitle === `CSC-KAPOW-010127-${tag}`,
+        'an empty name line falls back to the title, with the same code (made once for the design)', `${typed.empty}, ${typed.emptyTitle}`);
 
       /* The studio keeps the title (or the sheet's Barcode cell, set by compose). */
       const sb = await openStudio(browser, server.origin);
@@ -925,8 +941,35 @@ if (buildOk) {
         H.setText({ title: 'KA-POW!', 'caption-2': '– Olivia & Sam –', 'issue-date': '24 JUL 2026' });
         return H.coverLayout().barcode;
       });
+      ok(studioCode === 'CSC-KAPOW-240726', 'the studio is unchanged: CSC-<title>-<date> when the sheet gives no Barcode, no code added', studioCode);
+
+      /* The studio's badge size control: 60-125%, by hand, clamped inside the safe margin. */
+      const sized = await sb.page.evaluate(() => {
+        const H = window.__cscStudio, box = document.getElementById('badgeSize'), input = document.getElementById('badgeScale');
+        const pct = () => document.getElementById('badgePct').textContent;
+        const set = (v) => { input.value = String(v); input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); return { ...H.coverLayout().furniture.badge, pct: pct() }; };
+        const out = { shown: !!box && !box.hidden, min: input.min, max: input.max, autoBefore: H.coverLayout().furniture.badge.auto };
+        out.big = set(125); out.low = set(40); out.mid = set(90);
+        document.getElementById('badgeBigger').click(); out.plus = { ...H.coverLayout().furniture.badge, pct: pct() };
+        document.getElementById('badgeSmaller').click(); document.getElementById('badgeSmaller').click(); out.minus = { ...H.coverLayout().furniture.badge, pct: pct() };
+        /* Placed hard into the bottom right corner, then grown: kept whole inside. */
+        H.placeFurniture({ badge: { x: 3700, y: 5500, scale: 0.8 } });
+        out.corner = H.coverLayout().furniture.badge;
+        out.grown = set(125);
+        out.saved = H.exportDesign().recipe.furniture.badge;
+        return out;
+      });
       await sb.context.close();
-      ok(studioCode === 'CSC-KAPOW-240726', 'the studio is unchanged: CSC-<title>-<date> when the sheet gives no Barcode', studioCode);
+      const inSafe = (b) => b.x >= SAFE.left && b.y >= SAFE.top && b.x + b.w <= SAFE.right + 1 && b.y + b.h <= SAFE.bottom + 1;
+      ok(sized.shown && sized.min === '60' && sized.max === '125', 'the studio shows a badge size control, 60% to 125%', `${sized.min}-${sized.max}`);
+      ok(sized.big.scale === 1.25 && sized.big.pct === '125%' && sized.low.scale === 0.6 && sized.low.pct === '60%',
+        'it sizes the badge from 60% to 125%, showing the percentage', `${sized.big.pct}, ${sized.low.pct}`);
+      ok(sized.autoBefore === true && sized.big.auto === false, 'sizing by hand is placing by hand: the badge stops moving by itself');
+      ok(sized.plus.scale === 0.95 && sized.minus.scale === 0.85, 'the + and − buttons step it 5%', `${sized.plus.pct}, ${sized.minus.pct}`);
+      ok([sized.big, sized.low, sized.mid, sized.corner, sized.grown].every(inSafe), 'whatever the size, the badge stays inside the safe margin',
+        `corner ${sized.corner.x},${sized.corner.y} @${sized.corner.scale}; grown ${sized.grown.x},${sized.grown.y} ${sized.grown.w}x${sized.grown.h}`);
+      ok(sized.saved.scale === 1.25 && sized.saved.auto === false && sized.saved.x === sized.grown.x && sized.saved.y === sized.grown.y,
+        'and the recipe records it', JSON.stringify(sized.saved));
     }
 
     /* ─────────────────────────────── 9. hook == controls */

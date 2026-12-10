@@ -91,10 +91,32 @@ export function barcodeName(line) {
     .toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
 }
 
-export function barcodeText(slugOrName, issueDate) {
+export function barcodeText(slugOrName, issueDate, tag = '') {
   const core = String(slugOrName ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'COVER';
   const d = ddmmyy(issueDate);
-  return d ? `CSC-${core}-${d}` : `CSC-${core}`;
+  const t = isBarcodeTag(tag) ? `-${tag}` : '';
+  return (d ? `CSC-${core}-${d}` : `CSC-${core}`) + t;
+}
+
+/**
+ * A short code that tells one customer's cover from another's when there is no
+ * name to do it: 4 characters from letters and digits with the easily confused
+ * ones left out (no I, L, O, 0 or 1), so CSC-KAPOW-101226-7QX4. Made once per
+ * design and saved in its recipe; plain Code 128 set B like the rest.
+ */
+export const TAG_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const isBarcodeTag = (t) => typeof t === 'string' && new RegExp(`^[${TAG_ALPHABET}]{4}$`).test(t);
+export function barcodeTag(random = null) {
+  const n = TAG_ALPHABET.length;
+  let picks;
+  if (random) picks = Array.from({ length: 4 }, () => Math.floor(random() * n) % n);
+  else {
+    const c = globalThis.crypto;
+    const u = new Uint32Array(4);
+    if (c && c.getRandomValues) c.getRandomValues(u); else for (let i = 0; i < 4; i++) u[i] = Math.floor(Math.random() * 2 ** 32);
+    picks = [...u].map((v) => v % n);
+  }
+  return picks.map((i) => TAG_ALPHABET[i]).join('');
 }
 
 /**

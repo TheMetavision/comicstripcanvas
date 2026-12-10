@@ -314,7 +314,7 @@ export function parseOverrides(row) {
  * The Classic cover's furniture overrides: LaunchX / LaunchY / LaunchScale,
  * CaptionX / CaptionY, BarcodeX / BarcodeY, in canvas units (the piece's top
  * left corner). Each piece's X and Y come together or not at all, and
- * LaunchScale (0.75..1) needs LaunchX and LaunchY with it. Empty cells are no
+ * LaunchScale (0.6..1.25, the studio's hand range) needs LaunchX and LaunchY with it. Empty cells are no
  * override.
  *
  * @returns {{badge?: {x, y, scale?}, caption?: {x, y}, barcode?: {x, y}}}
@@ -333,7 +333,7 @@ export function parseFurniture(row) {
     const scale = piece === 'badge' ? num('LaunchScale') : null;
     if (x === null && y === null && scale === null) continue;
     if (x === null || y === null) throw new Error(`${px}X and ${px}Y go together (got ${px}X "${row[`${px}X`] ?? ''}", ${px}Y "${row[`${px}Y`] ?? ''}")`);
-    if (scale !== null && !(scale >= 0.75 && scale <= 1)) throw new Error(`LaunchScale ${scale} is outside 0.75..1`);
+    if (scale !== null && !(scale >= 0.6 && scale <= 1.25)) throw new Error(`LaunchScale ${scale} is outside 0.6..1.25`);
     out[piece] = scale !== null ? { x, y, scale } : { x, y };
   }
   return out;

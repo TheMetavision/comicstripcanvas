@@ -75,7 +75,7 @@ import { alphaBounds, scaleBounds, fitCutout, placeCover } from './subject-fit.j
    are pure modules shared with compose and the tests. */
 import {
   classicFields, barMarkup, barPolygons, panelExtensionMarkup, PANEL_RECT, STAMP_RECT, LOGO_RECT, BADGE, BARCODE,
-  FURNITURE_DEFAULT, TITLE, TITLE_OUTLINE, PART_SOURCE, DATE_BOXES,
+  FURNITURE_DEFAULT, TITLE, TITLE_OUTLINE, PART_SOURCE, DATE_BOXES, clampBadge, NAME_PLACEHOLDER,
 } from './cover-layout.js';
 import {
   planCover, planPicture, placeFurniture, estimateFace, gridOf, STEP as FURNITURE_STEP,
@@ -87,7 +87,7 @@ import {
   nameLine, dateParts, todayIssueDate, fitCaption, fitDate, fitLineToSpan, lineInk, anchorForInk, parsePoly, DATE_SIZE,
 } from './cover-text.js';
 import { pictureCaptionColours } from './cover-colours.js';
-import { barcodeMarkup, barcodeText, barcodeName, cleanB } from './barcode128.js';
+import { barcodeMarkup, barcodeText, barcodeName, barcodeTag, isBarcodeTag, cleanB } from './barcode128.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg', SR = 0.065;
 
@@ -329,13 +329,17 @@ export function initProductBuilder() {
     return classicFields(clone(COVER).map(capSlot))
       .map((f) => (f.id === 'issue-date' ? { ...f, value: todayIssueDate() }
         /* KA-POW! wears one of the caption boxes' colours: the bottom box's until somebody picks the top. */
-        : f.id === 'title' ? { ...f, follow: 'bottom', stroke: '#000000' } : f));
+        : f.id === 'title' ? { ...f, follow: 'bottom', stroke: '#000000' }
+        /* A customer's name line asks to be replaced until they type their own. */
+        : f.nameLine && MODE !== 'studio' ? { ...f, value: NAME_PLACEHOLDER } : f));
   }
   /** The badge and the barcode, placed automatically until somebody drags one. */
   function classicMovables() {
     return {
       badge: { ...FURNITURE_DEFAULT.badge, auto: true },
-      barcode: { ...FURNITURE_DEFAULT.barcode, scale: 1, auto: true, text: null },
+      /* tag: a customer's short random code, made once for the design and
+         used only while there is no real name (barcodeBasis). */
+      barcode: { ...FURNITURE_DEFAULT.barcode, scale: 1, auto: true, text: null, tag: MODE === 'studio' ? null : barcodeTag() },
     };
   }
   function applyFurnitureInset(t, key) {
@@ -554,6 +558,7 @@ export function initProductBuilder() {
       if (!f.pos) f.pos = defaultPos(f);
     });
     if (T.layout) syncBadgeFields();
+    syncBadgeSize();
     bg = T.bg && T.bg.type === 'colour' ? T.bg.value : null;
     [...sw.children].forEach((b) => b.setAttribute('aria-pressed', b.dataset.k === key));
     replaceStyle = styleForTemplate(key);
@@ -1600,17 +1605,25 @@ export function initProductBuilder() {
    * studio CSC-<title>-<issue date>. A design opened from a saved recipe keeps
    * the barcode it was saved with until its name, title or date is changed.
    */
+  /* What a customer's barcode is built from: their name line, unless it is
+     empty or still the placeholder -- then the title and the design's short
+     random code, so two untouched covers do not share a barcode. The studio
+     goes on using the title alone. */
   function barcodeBasis() {
     const val = (id) => ((T.text.find((f) => f.id === id) || {}).value || '');
-    const name = MODE === 'studio' ? '' : barcodeName((T.text.find((f) => f.nameLine) || {}).value || '');
-    return { core: name || val('title'), date: val('issue-date') };
+    let name = MODE === 'studio' ? '' : barcodeName((T.text.find((f) => f.nameLine) || {}).value || '');
+    if (name === barcodeName(NAME_PLACEHOLDER)) name = '';
+    const m = T.movables && T.movables.barcode;
+    const tag = MODE !== 'studio' && !name && m && isBarcodeTag(m.tag) ? m.tag : '';
+    return { core: name || val('title'), date: val('issue-date'), tag };
   }
+  function basisKey(b) { return `${b.core}|${b.date}|${b.tag}`; }
   function barcodeValue() {
     const m = T.movables && T.movables.barcode;
     if (m && m.text && cleanB(m.text)) return cleanB(m.text);
     const b = barcodeBasis();
-    if (m && m.saved && m.saved.basis === `${b.core}|${b.date}`) return m.saved.encoded;
-    return barcodeText(b.core, b.date);
+    if (m && m.saved && m.saved.basis === basisKey(b)) return m.saved.encoded;
+    return barcodeText(b.core, b.date, b.tag);
   }
   function drawBarcode() {
     if (!nodes.barcode) return;
@@ -1630,6 +1643,44 @@ export function initProductBuilder() {
     if (nodes.badge) nodes.badge.setAttribute('transform', `translate(${M.badge.x} ${M.badge.y}) scale(${M.badge.scale || 1})`);
     if (nodes.barcode) nodes.barcode.setAttribute('transform', `translate(${M.barcode.x} ${M.barcode.y})`);
     syncBadgeFields();
+    syncBadgeSize();
+  }
+
+  /* The studio's badge size control: 60-125%, next to the drag. Studio only --
+     a customer's badge stays automatic and draggable. A size set here is a
+     placement by hand (the badge stops placing itself), grows or shrinks about
+     the badge's centre, and is clamped whole inside the safe margin. */
+  /* Looked up when used, not held in consts: load() runs this before the
+     lines below have been reached. */
+  function syncBadgeSize() {
+    const badgeSizeBox = $('badgeSize'), badgeScaleIn = $('badgeScale'), badgePct = $('badgePct');
+    if (MODE !== 'studio' || !badgeSizeBox) return;
+    const on = !!(T && T.layout && T.movables);
+    badgeSizeBox.hidden = !on;
+    if (!on) return;
+    const pct = Math.round((T.movables.badge.scale || 1) * 100);
+    badgeScaleIn.value = String(pct); badgePct.textContent = `${pct}%`;
+  }
+  function setBadgeScale(scale) {
+    const m = T && T.layout && T.movables && T.movables.badge;
+    if (!m) return null;
+    const k = m.scale || 1, cx = m.x + BADGE.w * k / 2, cy = m.y + BADGE.h * k / 2;
+    const s = Math.min(BADGE.handMax, Math.max(BADGE.handMin, scale));
+    Object.assign(m, clampBadge({ x: cx - BADGE.w * s / 2, y: cy - BADGE.h * s / 2, scale: s }), { auto: false });
+    placeMovables();
+    return m.scale;
+  }
+  if (MODE === 'studio' && $('badgeSize')) {
+    const badgeScaleIn = $('badgeScale');
+    badgeScaleIn.min = String(Math.round(BADGE.handMin * 100)); badgeScaleIn.max = String(Math.round(BADGE.handMax * 100));
+    badgeScaleIn.addEventListener('input', () => setBadgeScale(Number(badgeScaleIn.value) / 100));
+    badgeScaleIn.addEventListener('change', () => refresh());
+    const step = (d) => () => {
+      if (!T || !T.movables) return;
+      setBadgeScale(Math.round(((T.movables.badge.scale || 1) + d) * 100) / 100); refresh();
+    };
+    $('badgeSmaller').addEventListener('click', step(-0.05));
+    $('badgeBigger').addEventListener('click', step(0.05));
   }
   /** LAUNCH and the price ride the badge: their place and size follow its move and scale. */
   function syncBadgeFields() {
@@ -1658,6 +1709,8 @@ export function initProductBuilder() {
       if (!d) return;
       const m = T.movables[id];
       m.x = d.x + (e.clientX - d.px) * d.k; m.y = d.y + (e.clientY - d.py) * d.k;
+      /* The badge is kept whole inside the safe margin, whatever its size. */
+      if (id === 'badge') Object.assign(m, clampBadge(m));
       m.auto = false;
       placeMovables();
     });
@@ -5378,7 +5431,7 @@ export function initProductBuilder() {
         layout: T.layout,
         furniture: {
           badge: { x: Math.round(T.movables.badge.x), y: Math.round(T.movables.badge.y), scale: +(T.movables.badge.scale || 1).toFixed(3), auto: T.movables.badge.auto !== false },
-          barcode: { x: Math.round(T.movables.barcode.x), y: Math.round(T.movables.barcode.y), auto: T.movables.barcode.auto !== false, text: T.movables.barcode.text || null, encoded: barcodeValue() },
+          barcode: { x: Math.round(T.movables.barcode.x), y: Math.round(T.movables.barcode.y), auto: T.movables.barcode.auto !== false, text: T.movables.barcode.text || null, encoded: barcodeValue(), tag: T.movables.barcode.tag || null },
           caption: T.boxes[0] ? { x: Math.round(T.boxes[0].x + T.boxes[0].dx), y: Math.round(T.boxes[0].y + T.boxes[0].dy), auto: T.boxes[0].auto !== false } : null,
         },
       } : {}),
@@ -6779,14 +6832,18 @@ export function initProductBuilder() {
     if (T.layout && samePlaces && r.furniture) {
       const F = r.furniture, fin = (v) => Number.isFinite(v);
       if (F.badge && fin(F.badge.x) && fin(F.badge.y)) {
-        Object.assign(T.movables.badge, { x: F.badge.x, y: F.badge.y, scale: fin(F.badge.scale) ? F.badge.scale : 1, auto: F.badge.auto !== false });
+        /* Exactly as saved: a saved badge is inside the safe margin already,
+           and clampBadge leaves one that is where it was. */
+        Object.assign(T.movables.badge, clampBadge({ x: F.badge.x, y: F.badge.y, scale: fin(F.badge.scale) ? F.badge.scale : 1 }), { auto: F.badge.auto !== false });
       }
       if (F.barcode && fin(F.barcode.x) && fin(F.barcode.y)) {
         Object.assign(T.movables.barcode, { x: F.barcode.x, y: F.barcode.y, auto: F.barcode.auto !== false });
       }
       if (F.barcode && typeof F.barcode.text === 'string') T.movables.barcode.text = F.barcode.text;
+      /* The design's own short code comes back with it, so its barcode does not change on reopen. */
+      if (F.barcode && isBarcodeTag(F.barcode.tag)) T.movables.barcode.tag = F.barcode.tag;
       /* The barcode it was saved with stays until what it was built from changes. */
-      T.movables.barcode.saved = F.barcode && typeof F.barcode.encoded === 'string' && F.barcode.encoded ? { encoded: F.barcode.encoded, basis: (({ core, date }) => `${core}|${date}`)(barcodeBasis()) } : null;
+      T.movables.barcode.saved = F.barcode && typeof F.barcode.encoded === 'string' && F.barcode.encoded ? { encoded: F.barcode.encoded, basis: basisKey(barcodeBasis()) } : null;
       if (T.boxes[0] && F.caption) T.boxes[0].auto = F.caption.auto !== false;
     }
 
