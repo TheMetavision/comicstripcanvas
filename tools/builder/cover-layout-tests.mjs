@@ -36,7 +36,7 @@ import {
   darkenForWhite, contrastRatio, titleFromCaptions, ICON_WHITE_MIN,
 } from '../../src/scripts/cover-colours.js';
 import {
-  encodeB, symbolsB, decodeScanline, barcodeMarkup, barcodeText, ddmmyy, cleanB, QUIET, PATTERNS,
+  encodeB, symbolsB, decodeScanline, barcodeMarkup, barcodeText, barcodeName, ddmmyy, cleanB, QUIET, PATTERNS,
 } from '../../src/scripts/barcode128.js';
 import { COVER_FACE_FIT } from '../../src/scripts/subject-fit.js';
 import { geom, faceBox, WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
@@ -420,6 +420,10 @@ say('\n7. the barcode: Code 128 set B, unique per cover, scans at the smallest p
   ok(ddmmyy('SEP 1981') === '010981' && ddmmyy('1981-09-08') === '080981' && ddmmyy('08/09/1981') === '080981' && ddmmyy('') === '',
     'issue dates in the forms the sheets use; a missing day is the 1st');
   ok(barcodeText('baby', '') === 'CSC-BABY', 'no date: the date part is left out');
+  /* A customer's cover: the name line, not the title. */
+  ok(barcodeText(barcodeName('– Olivia & Sam –'), '24 JUL 2026') === 'CSC-OLIVIASAM-240726', 'a customer\'s name line: – Olivia & Sam – on 24 Jul 2026 → CSC-OLIVIASAM-240726');
+  ok(barcodeName('— Mary-Jane O\'Neil —') === 'MARYJANEON' && barcodeName('Zoë 2') === 'ZOE2', 'dashes, spaces, & and punctuation dropped, accents folded, the first 10 letters and digits', barcodeName('— Mary-Jane O\'Neil —'));
+  ok(barcodeName('– –') === '' && barcodeName('') === '', 'a name line with no letters is empty, so the title is used instead');
   ok(cleanB('Café №5') === 'Caf 5', 'anything set B cannot carry is dropped');
   /* The check digit worked by hand: START B 104 + P 48x1 + J 42x2 + J 42x3 + 1 17x4 + 2 18x5 + 3 19x6
      + C 35x7 = 879, and 879 mod 103 = 55. */
@@ -438,7 +442,7 @@ say('\n7. the barcode: Code 128 set B, unique per cover, scans at the smallest p
      the cover's printed width 3866 units over 2400 px -- then scanned along
      the bars. */
   const layout = { label: { x: 64, y: 85.5, w: 48, h: 585 }, caption: { x: 150, size: 36, family: 'Chewy' }, bars: { x: 186, y: 24, w: 231, h: BARCODE.h - 48 } };
-  for (const text of ['CSC-DELBOY-080981', 'CSC-ANTHONYJOS-151089', barcodeText('wedding-couple', '14 FEB 2026')]) {
+  for (const text of ['CSC-DELBOY-080981', 'CSC-ANTHONYJOS-151089', barcodeText('wedding-couple', '14 FEB 2026'), barcodeText(barcodeName('– Olivia & Sam –'), '24 JUL 2026')]) {
     const { markup, module } = barcodeMarkup({ text, w: BARCODE.w, h: BARCODE.h, bars: layout.bars, caption: layout.caption, labelHref: null, label: null });
     const pxPerUnit = 2400 / (TRIM.right - TRIM.left);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${BARCODE.w} ${BARCODE.h}" width="${BARCODE.w}" height="${BARCODE.h}">${markup}</svg>`;

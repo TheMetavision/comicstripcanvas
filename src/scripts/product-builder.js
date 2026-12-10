@@ -87,7 +87,7 @@ import {
   nameLine, dateParts, todayIssueDate, fitCaption, fitDate, fitLineToSpan, lineInk, anchorForInk, parsePoly, DATE_SIZE,
 } from './cover-text.js';
 import { pictureCaptionColours } from './cover-colours.js';
-import { barcodeMarkup, barcodeText, cleanB } from './barcode128.js';
+import { barcodeMarkup, barcodeText, barcodeName, cleanB } from './barcode128.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg', SR = 0.065;
 
@@ -1420,7 +1420,7 @@ export function initProductBuilder() {
       el.appendChild(ts);
     });
     el.setAttribute('transform', `rotate(${-(f.rot || 0)} ${a.cx} ${a.cy})`);
-    if (T.layout && f.id === 'title' && nodes.barcode && !(T.movables.barcode.text)) drawBarcode();
+    if (T.layout && (f.id === 'title' || f.nameLine) && nodes.barcode && !(T.movables.barcode.text)) drawBarcode();
     const halo = nodes['h-' + f.id];
     if (halo) {
       halo.textContent = '';
@@ -1488,6 +1488,8 @@ export function initProductBuilder() {
     const want = f.sizeScale || 1;
     if (fit && want < 1) fit = fitCaption({ ...opts, maxSize: fit.size * want }) || fit;
     setPlacedLines(f, fit ? fit.size : f.fontSize, fit ? fit.lines : []);
+    /* A customer's barcode is built from the name line: it follows the typing. */
+    if (f.nameLine && nodes.barcode && !(T.movables.barcode.text)) drawBarcode();
   }
   function wrap(text, size, maxw, measure) {
     const words = text.split(/\s+/), lines = []; let cur = '';
@@ -1589,12 +1591,26 @@ export function initProductBuilder() {
     caption: { x: 150, size: 36, family: 'Chewy' },
     bars: { x: 186, y: 24, w: 231, h: BARCODE.h - 48 },
   });
-  /** What the barcode says: the sheet's or the customer's text, else CSC-<title>-<issue date>. */
+  /**
+   * What the barcode says. The sheet's text when it gave one (studio and
+   * compose); otherwise, on a customer's cover (the customer builder and
+   * customise), CSC-<the name line>-<issue date> -- most keep the title
+   * KA-POW!, so the title alone would give nearly every personalised cover the
+   * same barcode -- and the title only when the name line is empty; in the
+   * studio CSC-<title>-<issue date>. A design opened from a saved recipe keeps
+   * the barcode it was saved with until its name, title or date is changed.
+   */
+  function barcodeBasis() {
+    const val = (id) => ((T.text.find((f) => f.id === id) || {}).value || '');
+    const name = MODE === 'studio' ? '' : barcodeName((T.text.find((f) => f.nameLine) || {}).value || '');
+    return { core: name || val('title'), date: val('issue-date') };
+  }
   function barcodeValue() {
     const m = T.movables && T.movables.barcode;
     if (m && m.text && cleanB(m.text)) return cleanB(m.text);
-    const val = (id) => ((T.text.find((f) => f.id === id) || {}).value || '');
-    return barcodeText(val('title'), val('issue-date'));
+    const b = barcodeBasis();
+    if (m && m.saved && m.saved.basis === `${b.core}|${b.date}`) return m.saved.encoded;
+    return barcodeText(b.core, b.date);
   }
   function drawBarcode() {
     if (!nodes.barcode) return;
@@ -6769,6 +6785,8 @@ export function initProductBuilder() {
         Object.assign(T.movables.barcode, { x: F.barcode.x, y: F.barcode.y, auto: F.barcode.auto !== false });
       }
       if (F.barcode && typeof F.barcode.text === 'string') T.movables.barcode.text = F.barcode.text;
+      /* The barcode it was saved with stays until what it was built from changes. */
+      T.movables.barcode.saved = F.barcode && typeof F.barcode.encoded === 'string' && F.barcode.encoded ? { encoded: F.barcode.encoded, basis: (({ core, date }) => `${core}|${date}`)(barcodeBasis()) } : null;
       if (T.boxes[0] && F.caption) T.boxes[0].auto = F.caption.auto !== false;
     }
 

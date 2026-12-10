@@ -320,6 +320,28 @@ if (buildOk) {
     ok(/not yet rendered/.test(reused.hint), 'and the page says the design is saved but not yet rendered');
     await c.context.close();
 
+    /* A saved design keeps the barcode it was saved with, until what it was
+       built from (title, name line, date) changes. */
+    const pinned = JSON.parse(JSON.stringify(stored));
+    pinned.furniture.barcode = { ...pinned.furniture.barcode, text: null, encoded: 'CSC-SAVEDONE-071226' };
+    sanityStub.docs.set('PROD5', { _id: 'PROD5', _type: 'product', title: 'Pinned barcode', classicSceneId: 'PROD5' });
+    studio().set(sceneKey('PROD5', 'classic'), JSON.stringify({
+      id: 'PROD5', style: 'classic', svg: made.svg, recipe: pinned, images: { art: artKey('PROD5', 'classic', 'art', 'png') },
+    }), { metadata: { rendered: 'true' } });
+    studio().set(artKey('PROD5', 'classic', 'art', 'png'), artBytes);
+    const g = await compose.openStudio(browser, server.origin, { secret: SECRET, path: '/admin/studio/?t=cover&open=PROD5&style=classic' });
+    await g.page.waitForFunction(() => /^Opened/.test(document.querySelector('#openHint').textContent)
+      || document.querySelector('#openHint').classList.contains('b-hint-bad'), null, { timeout: 60000 });
+    const kept = await g.page.evaluate(() => {
+      const H = window.__cscStudio;
+      const before = { layout: H.coverLayout().barcode, printed: (document.querySelector('[data-role="barcode-text"]') || {}).textContent };
+      H.setText({ title: 'ZAP!' });
+      return { before, after: H.coverLayout().barcode };
+    });
+    ok(kept.before.layout === 'CSC-SAVEDONE-071226' && kept.before.printed === 'CSC-SAVEDONE-071226', 'a reopened design keeps the barcode it was saved with', JSON.stringify(kept.before));
+    ok(kept.after === 'CSC-ZAP-071226', 'until the title it was built from changes', kept.after);
+    await g.context.close();
+
     /* No retained scene: told so, plainly. */
     const d = await compose.openStudio(browser, server.origin, { secret: SECRET, path: '/admin/studio/?t=cover&open=PROD2&style=classic' });
     await d.page.waitForFunction(() => document.querySelector('#openHint').classList.contains('b-hint-bad'), null, { timeout: 30000 });

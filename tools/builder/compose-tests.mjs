@@ -891,6 +891,42 @@ if (buildOk) {
       const cus = await absent(`/store/${customise}/customise/?style=classic`);
       ok(cus.mode === 'customise', `a customise page (${customise}) mounts the customise builder`, cus.mode);
       ok(cus.hook === 'undefined', 'and has no hook', cus.hook);
+
+      /* A customer's barcode comes from the name line, live as they type. */
+      const bctx = await browser.newContext();
+      const bp = await bctx.newPage();
+      await bp.goto(server.origin + '/store/personalised-book-covers/', { waitUntil: 'load' });
+      await bp.waitForSelector('#tx-caption-2');
+      await bp.evaluate(() => document.fonts.ready);
+      const typed = await bp.evaluate(() => {
+        const printed = () => (document.querySelector('[data-role="barcode-text"]') || {}).textContent;
+        const type = (id, v) => { const el = document.getElementById(`tx-${id}`); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); return printed(); };
+        type('title', 'KA-POW!');
+        return {
+          name: (type('issue-date', '24 JUL 2026'), type('caption-2', '– Olivia & Sam –')),
+          long: type('caption-2', 'Christopher Robinson-Smythe'),
+          date: type('issue-date', '1 JAN 2027'),
+          title: type('title', 'ZAP!'),
+          empty: type('caption-2', ''),
+          emptyTitle: type('title', 'KA-POW!'),
+        };
+      });
+      await bctx.close();
+      ok(typed.name === 'CSC-OLIVIASAM-240726', 'customer builder: the barcode is built from the name line (– Olivia & Sam – on 24 Jul 2026)', typed.name);
+      ok(typed.long === 'CSC-CHRISTOPHE-240726', 'it follows the typing, capped at 10 letters, dashes and spaces dropped', typed.long);
+      ok(typed.date === 'CSC-CHRISTOPHE-010127', 'and the date', typed.date);
+      ok(typed.title === 'CSC-CHRISTOPHE-010127', 'the title does not change it while there is a name', typed.title);
+      ok(typed.empty === 'CSC-ZAP-010127' && typed.emptyTitle === 'CSC-KAPOW-010127', 'an empty name line falls back to the title', `${typed.empty}, ${typed.emptyTitle}`);
+
+      /* The studio keeps the title (or the sheet's Barcode cell, set by compose). */
+      const sb = await openStudio(browser, server.origin);
+      const studioCode = await sb.page.evaluate(() => {
+        const H = window.__cscStudio;
+        H.setText({ title: 'KA-POW!', 'caption-2': '– Olivia & Sam –', 'issue-date': '24 JUL 2026' });
+        return H.coverLayout().barcode;
+      });
+      await sb.context.close();
+      ok(studioCode === 'CSC-KAPOW-240726', 'the studio is unchanged: CSC-<title>-<date> when the sheet gives no Barcode', studioCode);
     }
 
     /* ─────────────────────────────── 9. hook == controls */

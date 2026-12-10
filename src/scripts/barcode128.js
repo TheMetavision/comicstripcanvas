@@ -80,6 +80,17 @@ export function ddmmyy(issueDate) {
   if (m && MONTHS.includes(m[2])) return two(m[1] || 1) + two(MONTHS.indexOf(m[2]) + 1) + two(m[3]);
   return '';
 }
+/**
+ * A customer's name line as the barcode's middle part: accents folded, then
+ * letters and digits only, upper case, the first 10 -- so "– Olivia & Sam –"
+ * gives OLIVIASAM. Empty when the line has none, and the caller falls back to
+ * the title.
+ */
+export function barcodeName(line) {
+  return String(line ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+}
+
 export function barcodeText(slugOrName, issueDate) {
   const core = String(slugOrName ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'COVER';
   const d = ddmmyy(issueDate);
