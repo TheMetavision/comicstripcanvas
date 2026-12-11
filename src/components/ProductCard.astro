@@ -5,9 +5,15 @@ import { PRICES } from '../data/products';
 interface Props {
   product: any;
   showQuickView?: boolean;
+  /* The price tag's text. Left out, it is the poster "From" as before; the
+     personalised listing passes its own, which includes the design's fee. */
+  priceLabel?: string;
+  /* The yellow PERSONALISED badge on personalised products. A page listing
+     nothing else can turn it off. */
+  showBadge?: boolean;
 }
 
-const { product, showQuickView = true } = Astro.props;
+const { product, showQuickView = true, priceLabel, showBadge = true } = Astro.props;
 
 const categoryLabels: Record<string, string> = {
   'comic-book-covers': 'Comic Book Covers',
@@ -42,7 +48,7 @@ const imageSrcset = hasImage ? [320, 480, 640].map((w) => `${cardAt(w)} ${w}w`).
         <span class="text-gray-500 font-russo tracking-widest text-xs uppercase">IMAGE</span>
       )}
       <div class="absolute inset-0 bg-gradient-to-t from-black/40 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300"></div>
-      {product.isPersonalised && (
+      {showBadge && product.isPersonalised && (
         <div class="absolute top-3 left-3">
           <span class="bg-comic-yellow text-black font-comic font-bold text-xs px-2 py-1 border-2 border-black">
             PERSONALISED
@@ -59,7 +65,7 @@ const imageSrcset = hasImage ? [320, 480, 640].map((w) => `${cardAt(w)} ${w}w`).
         {product.title}
       </h3>
       <div class="mt-auto flex items-center justify-between pt-3 border-t-2 border-gray-700">
-        <span class="price-tag">From £{basePrice.toFixed(2)}</span>
+        <span class="price-tag">{priceLabel ?? `From £${basePrice.toFixed(2)}`}</span>
         {showQuickView && (
           <span class="font-russo text-xs text-gray-400 group-hover:text-comic-cyan transition-colors uppercase tracking-wide">
             View &rarr;

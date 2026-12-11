@@ -1,37 +1,60 @@
 ---
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import ProductCard from '../../components/ProductCard.astro';
+import FAQSection from '../../components/FAQSection.astro';
 import { canonicalUrl } from '../../lib/url';
-import { sanityImg } from '../../lib/sanityImage';
-import { createClient } from '@sanity/client';
+import { sanityClient } from '../../lib/sanity';
+import { productsByCategoryQuery } from '../../lib/queries';
+import type { Faq } from '../../lib/faqs';
 import {
   personalisationFees, feeSentence, feeAddPhrase, feeEachPhrase, personalisedPageMeta, personalisedCardFrom,
 } from '../../lib/personalisation-fee';
 import { PRICES } from '../../../netlify/functions/_shared/catalog.mjs';
 
-// Build-time only, so uncached for the same reason as src/lib/sanity.ts: the
-// CDN lags a publish, and a build triggered by a content edit could otherwise
-// bake in the content it was meant to pick up.
-const client = createClient({
-  projectId: 'lwbwahym',
-  dataset: 'production',
-  useCdn: false,
-  apiVersion: '2024-01-01',
-});
+/* The shared listing query, so the cards are ProductCard's own shape. The
+   client is uncached (src/lib/sanity.ts): a build triggered by a content edit
+   must pick that edit up. */
+const products = await sanityClient.fetch(productsByCategoryQuery, { category: 'personalised' });
 
-const products = await client.fetch(
-  `*[_type == "product" && category == "personalised"] | order(title asc) {
-    _id,
-    title,
-    slug,
-    description,
-    price,
-    images
-  }`
-);
+/* This page's own order: Cover, Icon, Strip, then anything else by title.
+   Sorted here rather than in Sanity, whose sortOrder places these products on
+   the main store page. */
+const ORDER = ['personalised-book-covers', 'personalised-icons', 'personalised-strips'];
+const rank = (p: { slug: string }) => (ORDER.includes(p.slug) ? ORDER.indexOf(p.slug) : ORDER.length);
+(products || []).sort((a, b) => rank(a) - rank(b) || (a.title || '').localeCompare(b.title || ''));
 
 /* The fee this page quotes three times, read once from the products that
    charge it rather than written into the sentences. */
 const fees = await personalisationFees();
+
+/* The page's own six questions, through the site's accordion. The answers that
+   quote the fee are built from the fee helpers, as before. */
+const faqs: Faq[] = [
+  {
+    q: 'How do I order a personalised comic canvas?',
+    a: 'Open the builder on any personalised product page — choose your style (Cover, Icon, or Strip), drop your photo straight in, position it, add your text and choose your format and size, then add it to your basket. We email the finished artwork for approval, usually within one working day, before anything goes to print.',
+  },
+  {
+    q: 'What photo do I need to send for a personalised comic canvas?',
+    a: 'The bigger the file the better. Photos straight from a phone or camera are ideal; screenshots and pictures saved from social media are usually too small. JPG, PNG and WEBP are all fine. The builder shows the print quality of each photo as you position it and warns you before anything would print soft. The pose in your photo is the pose in your artwork, so choose a photo that shows your subject how you want them to be remembered. Covers and Icons take one photo. Strips need a photo in all twelve panels — you can use the same photo more than once if you want to.',
+  },
+  {
+    q: 'Can I request changes to my proof?',
+    a: "You set the layout, crop and wording yourself in the builder, so those are exactly as you approved them. If the finished artwork isn't right once you've seen it, reply to the proof email and we'll look at it. We want you to love it before we print it.",
+  },
+  {
+    q: 'What is the difference between a personalised Cover, Icon, and Strip?',
+    a: 'A Comic Book Cover is a bold, magazine-style design with your subject as the star, in two styles: Classic cuts your subject out of the photo and sets them against a comic burst background, while Full bleed uses your whole photo edge to edge with the masthead and captions laid over it. A Comic Book Icon is a graphic portrait with strong colours and a quote or text element. A Comic Book Strip is a single canvas featuring twelve comic art images — ideal for capturing a sequence of moments. ' + feeEachPhrase(fees) + '.',
+  },
+  {
+    q: 'How long does a personalised canvas take to arrive?',
+    a: 'Your layout is instant. We email the finished artwork for approval, usually within one working day, and once you approve it production and dispatch takes 3–6 working days. FREE UK P&P on orders of £50 and over, otherwise £4.95 flat-rate UK delivery.',
+  },
+  {
+    q: 'How much does a personalised comic canvas cost?',
+    a: 'Poster prints start from £9.99. Canvas prints start from £26.99 (standard frame) or £28.99 (gallery frame). ' + feeAddPhrase(fees) + '. Canvas sizes (Small, Medium, Large) are priced separately.',
+  },
+].map(({ q, a }, i) => ({ _id: `personalised-faq-${i + 1}`, question: q, answer: a, sortOrder: i }));
 ---
 
 <BaseLayout
@@ -39,74 +62,43 @@ const fees = await personalisationFees();
   description={personalisedPageMeta(fees, PRICES)}
 >
 
-  <!-- Breadcrumb -->
-  <nav class="max-w-6xl mx-auto px-4 pt-4 pb-2 text-sm text-gray-500">
-    <a href="/" class="hover:text-comic-red">Home</a>
-    <span class="mx-2">/</span>
-    <span class="text-gray-800 font-medium">Personalised</span>
-  </nav>
-
   <!-- Hero -->
-  <section class="max-w-6xl mx-auto px-4 pt-8 pb-6 text-center">
-    <h1 class="text-4xl md:text-5xl font-extrabold uppercase tracking-tight text-comic-red mb-4">
-      Personalised Comic Art
-    </h1>
-    <p class="text-xl text-gray-700 max-w-2xl mx-auto">
-      Your photo. Your legend. Your wall. Upload a photo and we'll transform it into bold, bespoke comic art — made to order in the UK.
-    </p>
+  <section class="relative bg-panel-dark py-16 overflow-hidden">
+    <div class="absolute inset-0 halftone-bg opacity-40"></div>
+    <div class="absolute top-0 left-0 right-0 h-1 bg-comic-red"></div>
+    <div class="absolute inset-0" style="background: radial-gradient(circle at 80% 50%, rgba(236,0,140,0.15) 0%, transparent 50%);"></div>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative">
+      <nav class="flex items-center gap-2 font-source text-sm text-gray-500 mb-6">
+        <a href="/" class="hover:text-comic-yellow transition-colors">Home</a>
+        <span>/</span>
+        <a href="/store/" class="hover:text-comic-yellow transition-colors">Store</a>
+        <span>/</span>
+        <span class="text-off-white">Personalised</span>
+      </nav>
+      <div class="kapow-badge inline-block mb-4">Made For You</div>
+      <h1 class="font-bangers text-5xl md:text-7xl text-off-white tracking-wide mb-4"
+          style="text-shadow: 4px 4px 0 rgba(0,0,0,0.5);">
+        PERSONALISED <span class="text-comic-red">COMIC ART</span>
+      </h1>
+      <p class="font-source text-gray-300 text-lg max-w-2xl">
+        Your photo. Your legend. Your wall. Upload a photo and we'll transform it into bold, bespoke comic art — made to order in the UK.
+      </p>
+    </div>
   </section>
 
   <!-- Product Grid -->
-  <section class="max-w-6xl mx-auto px-4 pb-12">
-    {products.length === 0 ? (
-      <p class="text-center text-gray-500 py-12">No products found.</p>
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
+    {!products?.length ? (
+      <p class="font-source text-center text-gray-400 py-12">No products found.</p>
     ) : (
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8">
-        {products.map((product) => {
-          const image = product.images?.[0];
-          const imageUrl = image?.asset?._ref
-            ? `https://cdn.sanity.io/images/lwbwahym/production/${image.asset._ref.replace('image-', '').replace(/-(\w+)$/, '.$1')}`
-            : null;
-
-          return (
-            <a
-              href={`/store/${product.slug.current}/`}
-              class="group block bg-white border-2 border-black rounded-lg overflow-hidden shadow-md hover:shadow-xl hover:-translate-y-1 transition-all duration-200"
-            >
-              {imageUrl && (
-                <div class="aspect-square overflow-hidden bg-gray-100">
-                  <img
-                    src={sanityImg(imageUrl, 400, { h: 400 })}
-                    srcset={[300, 400, 600, 800].map((w) => `${sanityImg(imageUrl, w, { h: w })} ${w}w`).join(', ')}
-                    sizes="(min-width: 1024px) 400px, (min-width: 640px) 50vw, 100vw"
-                    width="400"
-                    height="400"
-                    alt={image.alt || product.title}
-                    class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    loading="lazy"
-                  />
-                </div>
-              )}
-              <div class="p-4 border-t-2 border-black">
-                <p class="text-xs font-bold uppercase tracking-widest text-comic-red mb-1">Personalised</p>
-                <h2 class="text-lg font-extrabold uppercase text-black leading-tight mb-2">
-                  {product.title}
-                </h2>
-                <p class="text-sm text-gray-600 mb-3 line-clamp-2">{product.description}</p>
-                <div class="flex items-center justify-between">
-                  {/* Checkout's cheapest line plus this design's own fee, not a number in the template. */}
-                  <span class="text-sm font-bold text-black">{personalisedCardFrom(fees, PRICES, product.slug?.current)}</span>
-                  <span class="text-sm font-bold text-comic-red uppercase tracking-wide group-hover:underline">
-                    View →
-                  </span>
-                </div>
-              </div>
-            </a>
-          );
-        })}
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+        {products.map((product) => (
+          /* Checkout's cheapest line plus this design's own fee, not ProductCard's poster price. */
+          <ProductCard product={product} priceLabel={personalisedCardFrom(fees, PRICES, product.slug)} showBadge={false} />
+        ))}
       </div>
     )}
-  </section>
+  </div>
 
   <!-- CTA Banner -->
   <section class="bg-comic-red text-white py-14 px-4">
@@ -129,7 +121,7 @@ const fees = await personalisationFees();
 
   <!-- How It Works -->
   <section class="max-w-5xl mx-auto px-4 py-14">
-    <h2 class="text-2xl font-extrabold uppercase text-center mb-10">How It Works</h2>
+    <h2 class="section-heading text-center mb-10">HOW IT WORKS</h2>
     <div class="grid grid-cols-1 md:grid-cols-4 gap-6 text-center">
       {[
         { step: '01', label: 'Choose Your Style', desc: 'Cover, Icon, or Strip — pick the format that suits your photo and your wall. Covers come in two styles: Classic for portraits, Full bleed for scenes.' },
@@ -138,16 +130,16 @@ const fees = await personalisationFees();
         { step: '04', label: 'It Arrives', desc: 'Printed and dispatched within 3–6 working days. FREE UK P&P on orders of £50 and over, otherwise £4.95.' },
       ].map(({ step, label, desc }) => (
         <div class="flex flex-col items-center">
-          <span class="text-5xl font-extrabold text-comic-red opacity-20 mb-2">{step}</span>
-          <h3 class="font-extrabold uppercase text-sm tracking-wide mb-2">{label}</h3>
-          <p class="text-sm text-gray-600">{desc}</p>
+          <span class="font-bangers text-5xl text-comic-red mb-2">{step}</span>
+          <h3 class="font-russo text-off-white uppercase text-sm tracking-wide mb-2">{label}</h3>
+          <p class="font-source text-sm text-gray-300">{desc}</p>
         </div>
       ))}
     </div>
     <div class="text-center mt-10">
       <a
         href="/personalise/"
-        class="inline-block bg-comic-red text-white font-extrabold uppercase tracking-wider px-8 py-4 rounded-full hover:bg-black transition-colors duration-200"
+        class="inline-block bg-comic-red text-white font-extrabold uppercase tracking-wider px-8 py-4 rounded-full hover:bg-comic-yellow hover:text-black transition-colors duration-200"
       >
         Create Your Comic Art →
       </a>
@@ -155,108 +147,33 @@ const fees = await personalisationFees();
   </section>
 
   <!-- Content Block -->
-  <section class="max-w-3xl mx-auto px-4 pb-10 text-gray-700 text-base leading-relaxed">
-    <h2 class="text-xl font-extrabold uppercase mb-4">Personalised Comic Art — Made to Order in the UK</h2>
-    <p class="mb-4">
-      Comic Strip Canvas personalised products turn your photos into bold, graphic comic-book art — the kind that stops people mid-step when they see it on the wall. Whether it's a gift for someone special or a piece that celebrates a moment that matters to you, every personalised piece is built by you and finished in our comic style, made to order in the UK.
-    </p>
-    <p class="mb-4">
-      Choose from three formats: a <a href="/store/comic-book-covers/" class="text-comic-red font-semibold hover:underline">Comic Book Cover</a> that puts your subject centre stage, a <a href="/store/comic-book-icons/" class="text-comic-red font-semibold hover:underline">Comic Book Icon</a> with bold graphic impact, or a <a href="/store/comic-book-strips/" class="text-comic-red font-semibold hover:underline">Comic Book Strip</a> — a single canvas of twelve bold comic art images that tells the full story.
-    </p>
-    <p>
-      Poster prints start from £9.99. Canvas prints from £26.99. {feeSentence(fees)}. FREE UK P&P on orders of £50 and over, otherwise £4.95 flat-rate UK delivery.
-    </p>
-  </section>
-
-  <!-- FAQ -->
-  <section class="max-w-3xl mx-auto px-4 pb-16">
-    <h2 class="text-2xl font-extrabold uppercase mb-8 text-center">Frequently Asked Questions</h2>
-    <div class="space-y-6">
-      {[
-        {
-          q: 'How do I order a personalised comic canvas?',
-          a: 'Open the builder on any personalised product page — choose your style (Cover, Icon, or Strip), drop your photo straight in, position it, add your text and choose your format and size, then add it to your basket. We email the finished artwork for approval, usually within one working day, before anything goes to print.',
-        },
-        {
-          q: 'What photo do I need to send for a personalised comic canvas?',
-          a: 'The bigger the file the better. Photos straight from a phone or camera are ideal; screenshots and pictures saved from social media are usually too small. JPG, PNG and WEBP are all fine. The builder shows the print quality of each photo as you position it and warns you before anything would print soft. The pose in your photo is the pose in your artwork, so choose a photo that shows your subject how you want them to be remembered. Covers and Icons take one photo. Strips need a photo in all twelve panels — you can use the same photo more than once if you want to.',
-        },
-        {
-          q: 'Can I request changes to my proof?',
-          a: "You set the layout, crop and wording yourself in the builder, so those are exactly as you approved them. If the finished artwork isn't right once you've seen it, reply to the proof email and we'll look at it. We want you to love it before we print it.",
-        },
-        {
-          q: 'What is the difference between a personalised Cover, Icon, and Strip?',
-          a: 'A Comic Book Cover is a bold, magazine-style design with your subject as the star, in two styles: Classic cuts your subject out of the photo and sets them against a comic burst background, while Full bleed uses your whole photo edge to edge with the masthead and captions laid over it. A Comic Book Icon is a graphic portrait with strong colours and a quote or text element. A Comic Book Strip is a single canvas featuring twelve comic art images — ideal for capturing a sequence of moments. ' + feeEachPhrase(fees) + '.',
-        },
-        {
-          q: 'How long does a personalised canvas take to arrive?',
-          a: 'Your layout is instant. We email the finished artwork for approval, usually within one working day, and once you approve it production and dispatch takes 3–6 working days. FREE UK P&P on orders of £50 and over, otherwise £4.95 flat-rate UK delivery.',
-        },
-        {
-          q: 'How much does a personalised comic canvas cost?',
-          a: 'Poster prints start from £9.99. Canvas prints start from £26.99 (standard frame) or £28.99 (gallery frame). ' + feeAddPhrase(fees) + '. Canvas sizes (Small, Medium, Large) are priced separately.',
-        },
-      ].map(({ q, a }) => (
-        <div class="border-l-4 border-comic-red pl-5">
-          <h3 class="font-extrabold text-base mb-2">{q}</h3>
-          <p class="text-gray-600 text-sm leading-relaxed">{a}</p>
-        </div>
-      ))}
+  <section class="bg-charcoal border-t-4 border-black py-16">
+    <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="prose-comic">
+        <h2 class="font-bangers text-3xl text-off-white tracking-wide mb-6">Personalised Comic Art — Made to Order in the UK</h2>
+        <p class="font-source text-gray-300 text-lg leading-relaxed mb-4">
+          Comic Strip Canvas personalised products turn your photos into bold, graphic comic-book art — the kind that stops people mid-step when they see it on the wall. Whether it's a gift for someone special or a piece that celebrates a moment that matters to you, every personalised piece is built by you and finished in our comic style, made to order in the UK.
+        </p>
+        <p class="font-source text-gray-300 text-lg leading-relaxed mb-4">
+          Choose from three formats: a <a href="/store/comic-book-covers/" class="text-comic-red hover:text-comic-yellow transition-colors font-semibold">Comic Book Cover</a> that puts your subject centre stage, a <a href="/store/comic-book-icons/" class="text-comic-red hover:text-comic-yellow transition-colors font-semibold">Comic Book Icon</a> with bold graphic impact, or a <a href="/store/comic-book-strips/" class="text-comic-red hover:text-comic-yellow transition-colors font-semibold">Comic Book Strip</a> — a single canvas of twelve bold comic art images that tells the full story.
+        </p>
+        <p class="font-source text-gray-300 text-lg leading-relaxed">
+          Poster prints start from £9.99. Canvas prints from £26.99. {feeSentence(fees)}. FREE UK P&P on orders of £50 and over, otherwise £4.95 flat-rate UK delivery.
+        </p>
+      </div>
     </div>
   </section>
 
-  <!-- Schema -->
+  <FAQSection faqs={faqs} />
+
+  {/* CollectionPage. BaseLayout already emits the BreadcrumbList on every page,
+     and FAQSection its own FAQPage, so neither is repeated here. */}
   <script type="application/ld+json" set:html={JSON.stringify({
     "@context": "https://schema.org",
     "@type": "CollectionPage",
     "name": "Personalised Comic Art UK",
     "description": "Transform your photo into personalised comic art — Comic Book Covers, Icons, and Strips. Bespoke comic art, made to order in the UK.",
     "url": canonicalUrl('/store/personalised/'),
-    "breadcrumb": {
-      "@type": "BreadcrumbList",
-      "itemListElement": [
-        { "@type": "ListItem", "position": 1, "name": "Home", "item": canonicalUrl('/') },
-        { "@type": "ListItem", "position": 2, "name": "Personalised", "item": canonicalUrl('/store/personalised/') }
-      ]
-    }
-  })} />
-
-  <script type="application/ld+json" set:html={JSON.stringify({
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    "mainEntity": [
-      {
-        "@type": "Question",
-        "name": "How do I order a personalised comic canvas?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Open the builder on any personalised product page — choose your style (Cover, Icon, or Strip), drop your photo straight in, position it, add your text and choose your format and size, then add it to your basket. We email the finished artwork for approval, usually within one working day, before anything goes to print." }
-      },
-      {
-        "@type": "Question",
-        "name": "What photo do I need to send for a personalised comic canvas?",
-        "acceptedAnswer": { "@type": "Answer", "text": "The bigger the file the better. Photos straight from a phone or camera are ideal; screenshots and pictures saved from social media are usually too small. JPG, PNG and WEBP are all fine. The builder shows the print quality of each photo as you position it and warns you before anything would print soft. Covers and Icons take one photo. Strips need a photo in all twelve panels — you can use the same photo more than once if you want to." }
-      },
-      {
-        "@type": "Question",
-        "name": "Can I request changes to my proof?",
-        "acceptedAnswer": { "@type": "Answer", "text": "You set the layout, crop and wording yourself in the builder, so those are exactly as you approved them. If the finished artwork isn't right once you've seen it, reply to the proof email and we'll look at it." }
-      },
-      {
-        "@type": "Question",
-        "name": "What is the difference between a personalised Cover, Icon, and Strip?",
-        "acceptedAnswer": { "@type": "Answer", "text": "A Comic Book Cover is a bold, magazine-style design with your subject as the star. A Comic Book Icon is a graphic portrait with strong colours and a quote or text element. A Comic Book Strip is a single canvas featuring twelve comic art images. Each carries a £10 personalisation fee." }
-      },
-      {
-        "@type": "Question",
-        "name": "How long does a personalised canvas take to arrive?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Your layout is instant. We email the finished artwork for approval, usually within one working day, and once you approve it production and dispatch takes 3–6 working days. FREE UK P&P on orders of £50 and over, otherwise £4.95 flat-rate UK delivery." }
-      },
-      {
-        "@type": "Question",
-        "name": "How much does a personalised comic canvas cost?",
-        "acceptedAnswer": { "@type": "Answer", "text": "Poster prints start from £9.99. Canvas prints start from £26.99 (standard frame) or £28.99 (gallery frame). Add £10 to personalise a Cover, Icon or Strip." }
-      }
-    ]
   })} />
 
 </BaseLayout>

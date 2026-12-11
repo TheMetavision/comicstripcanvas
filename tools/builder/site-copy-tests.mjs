@@ -92,7 +92,7 @@ console.log('\n5. the personalised page\'s "from"');
 
   /* The three product cards' badges: each design's own fee on the base. */
   const { personalisedCardFrom } = await import('../../src/lib/personalisation-fee.ts');
-  ok(/\{personalisedCardFrom\(fees, PRICES, product\.slug\?\.current\)\}/.test(page), 'the card badge is worked out per design');
+  ok(/priceLabel=\{personalisedCardFrom\(fees, PRICES, product\.slug\)\}/.test(page), 'the card badge is worked out per design');
   ok(!/>From £[\d.]+</.test(page), 'and no card badge has a price written in');
   const today = fees(10, 10, 10);
   ok(['personalised-book-covers', 'personalised-icons', 'personalised-strips'].every((s) => personalisedCardFrom(today, PRICES, s) === 'From £19.99'),
