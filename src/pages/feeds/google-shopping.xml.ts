@@ -3,6 +3,7 @@ export const prerender = false;
 import type { APIRoute } from 'astro';
 import { createClient } from '@sanity/client';
 import imageUrlBuilder from '@sanity/image-url';
+import { orderImages, mockupImages } from '../../lib/image-order';
 import { SIZE_INCHES, SIZE_NAME, sizeWH, orientationFromAspect }
   from '../../../netlify/functions/_shared/sizes.mjs';
 
@@ -98,7 +99,7 @@ export const GET: APIRoute = async () => {
       "slug": slug.current,
       category,
       description,
-      "images": images[]{asset->{url, "aspectRatio": metadata.dimensions.aspectRatio}, alt},
+      "images": images[]{_key, asset->{url, "aspectRatio": metadata.dimensions.aspectRatio}, alt},
       tags,
       isPersonalised,
       personalisationFee,
@@ -112,11 +113,17 @@ export const GET: APIRoute = async () => {
     const items: string[] = [];
 
     for (const product of products) {
+      /* Listing first, then the mockups (poster, room, studio): src/lib/image-order.ts. */
+      product.images = orderImages(product.images);
       const mainImage = product.images?.[0]?.asset?.url;
       if (!mainImage) continue; // Skip products without images
 
       // Generate optimised image URL (Google requires under 16MB, recommends 800x800+)
       const optimisedImage = `${mainImage}?w=1200&h=1200&fit=max&auto=format`;
+      const additionalXml = mockupImages(product.images)
+        .map((im: any) => im?.asset?.url).filter(Boolean)
+        .map((u: string) => `
+      <g:additional_image_link>${xmlEscape(`${u}?w=1200&h=1200&fit=max&auto=format`)}</g:additional_image_link>`).join('');
 
       const productUrl = `${SITE_URL}/store/${product.slug}/`;
       const category = CATEGORY_LABELS[product.category] || product.category;
@@ -200,7 +207,7 @@ export const GET: APIRoute = async () => {
       <g:title>${xmlEscape(truncate(f.title, 150))}</g:title>
       <g:description>${xmlEscape(variantDescription(f.formatLabel, f.sizeLabel, f.format))}</g:description>
       <g:link>${f.link}</g:link>
-      <g:image_link>${xmlEscape(optimisedImage)}</g:image_link>
+      <g:image_link>${xmlEscape(optimisedImage)}</g:image_link>${additionalXml}
       <g:availability>in stock</g:availability>
       <g:price>${f.price.toFixed(2)} GBP</g:price>
       <g:brand>${xmlEscape(BRAND)}</g:brand>

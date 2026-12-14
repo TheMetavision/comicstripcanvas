@@ -19,17 +19,29 @@ artwork's orientation:
 | portrait (1333×2000) | `poster-portrait` |
 | landscape (2000×1333) | `poster-landscape` |
 
-The **room and studio scenes are retired**. They are not rendered, not
-uploaded, and not checked; Alan is replacing them with generated imagery. The
-work on them is not deleted — it is kept whole at the tag
+The **room and studio scenes** (canvas on a brick wall, seen at an angle;
+two canvases on a studio table, labelled 18mm and 38mm) are made by
+`canvas.py`, from the product's **print file**, not its listing image:
 
-    archive/mockup-room-studio-attempt
+- the front face is the print's face, lit by the scene's shading (low-passed,
+  so the placeholder picture the shading was measured from never shows);
+- each visible side is the band of the print's wrap next to the fold, as deep
+  as the bar (`DEPTH_MM` in print-geometry: 18 mm Standard, 38 mm Premium
+  Gallery), on the panel `sides.py` builds -- whose inner edge IS the face's
+  edge -- lit by the value of the keyed pink there, never recoloured;
+- every polygon is drawn at the 2000 px output size with 8x supersampled
+  coverage, and keyed pink left over is filled only if it is a sliver against
+  what was drawn.
 
-which holds the output-resolution compositor, true-coverage antialiasing, the
-side-panel geometry in `sides.py`, and the three geometry verifiers
-(`verify-junctions`, `verify-outside`, `verify-aa`). If canvas scenes ever come
-back, start there rather than from this branch. The tag is local; it has not
-been pushed.
+Every render is checked and fails rather than ships: `junctions` (side meets
+face exactly), `outside` (nothing outside the canvas changed), `aa` (every
+drawn edge crosses 50% where the geometry says), `covered` (no keyed pink
+left beyond a sliver). `tools/builder/mockups.mjs` makes the print files
+(`mockup-print.mjs`: renderFromScene through wrap-preview, or fitFlatMaster)
+and runs it. Tests: `python tools/mockup/test_canvas.py`.
+
+The September attempt and why it was retired are kept at the local tag
+`archive/mockup-room-studio-attempt`.
 
 The shipped poster renders are the ones Alan signed off, byte for byte. The
 commits that changed them were reverted rather than reset, so the history of

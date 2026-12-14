@@ -1,36 +1,46 @@
 #!/usr/bin/env node
 /**
- * Poster and room mockups for products whose listing image is new.
+ * Poster, room and studio mockups for a product, in one run.
  *
  *   node --env-file=.env tools/builder/mockups.mjs --id PJ41c2qmLIfbCSbazNKF7D --id studio-...
  *   node --env-file=.env tools/builder/mockups.mjs --csv "<sheet>.csv"          every Product ID in a sheet
+ *   node --env-file=.env tools/builder/mockups.mjs --id ... --out <folder>      preview into <folder>/<slug>/
  *   node --env-file=.env tools/builder/mockups.mjs --id ... --apply             uploads and patches DRAFTS
  *
- * The SAME method as every mockup already in the catalogue, not a new look:
+ * The three shots, the same three the IP brand sites carry (posterMockup /
+ * roomMockup / studioMockup there; images[] slots here):
  *
- *   mockup-poster  tools/mockup/render.py, the photographed poster scenes in
- *                  Documents\Comic Strip Canvas\Mockup Scenes (poster-portrait
- *                  / poster-landscape, by the artwork's shape), 2000 px long side
- *   mockup-room    tools/mockup/room.py: the one generated living-room
- *                  photograph every room mockup shares (2528 x 1696), the art
- *                  laid into its fixed canvas rectangle for that orientation.
- *                  The room is not in Mockup Scenes (those room-*.png are the
- *                  retired render.py scenes, a different room), so the plate is
- *                  the product's own room mockup when it has one, else a
- *                  reference product's of the same orientation (REFERENCE_ROOM).
+ *   mockup-poster  tools/mockup/render.py: the photographed poster scene for the
+ *                  artwork's orientation, from the listing image (unchanged).
+ *   mockup-room    tools/mockup/canvas.py on room-<orientation>: the brick-wall
+ *                  room, the canvas seen at an angle, its visible side showing.
+ *                  Standard (18 mm) -- the canvas most orders are.
+ *   mockup-studio  canvas.py on studio-<orientation>: two canvases side by side,
+ *                  Standard 18 mm in the slot labelled 18mm and Premium Gallery
+ *                  38 mm in the slot labelled 38mm.
  *
- * Artwork: the product's DRAFT images[_key=="listing"], else the published
- * document's listing (or its first image, for a product that predates the key).
+ * The canvas shots are made from the product's PRINT FILE (mockup-print.mjs):
+ * the face is the print's face, and each visible side is the band of the print's
+ * wrap next to the fold, as deep as the bar -- so a cover's side is its burst, a
+ * strip's its border colour, an icon's the picture carrying round. A studio
+ * design is rendered through renderFromScene (wrap-preview's renderWrap); a
+ * product with no scene through fitFlatMaster from its print master, or, when it
+ * has no master either, from its listing image (reported as such). Nothing picks
+ * a colour. An icon whose caption box would show on a side is refused.
+ *
+ * Every canvas render is checked (canvas.py: junctions, outside, aa, covered)
+ * and a render that fails a check is reported and never uploaded.
  *
  * PREVIEW by default: renders into
- *   Documents\Comic Strip Canvas\<category folder>\_mockups\<stamp>\
- * with a contact sheet, and sends nothing. --apply uploads both images and
- * patches the DRAFT: an existing mockup-poster / mockup-room is replaced in
- * place, a missing one is inserted after the listing image (upload.mjs's
- * patchesFor, the catalogue's own order). A published-only product gets its
- * draft created from the published document in the same transaction. Patches
- * on an existing draft carry ifRevisionID, and the listing is re-checked
- * before writing. Nothing is ever published.
+ *   Documents\Comic Strip Canvas\<category folder>\_mockups\<stamp>\   (or --out)
+ * with a contact sheet and close-ups of a corner and a side, and sends nothing.
+ * --apply uploads the three images and patches the DRAFT: an existing
+ * mockup-poster / mockup-room / mockup-studio is replaced in place, a missing
+ * one is inserted after the one before it (upload.mjs's patchesFor: listing,
+ * poster, room, studio). A published-only product gets its draft created from
+ * the published document in the same transaction. Patches on an existing draft
+ * carry ifRevisionID, and the listing is re-checked before writing. Nothing is
+ * ever published.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,6 +49,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parseCsv, cleanCell, idsFileFor, readIds } from './compose-lib.mjs';
 import { keyFor, altFor, transactionFor } from '../mockup/upload.mjs';
+import {
+  printRouteFor, loadStudioScene, printFiles, captionBoxesOnSides, canvasJob, SHOT_FACES, PRINT_SIZE,
+} from './mockup-print.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../..');
@@ -51,10 +64,9 @@ export const CATEGORY_FOLDER = Object.freeze({
   'comic-book-icons': 'Comic Icons',
   'comic-book-strips': 'Comic Strips',
 });
-/* Products whose live room mockup is the standard room for that orientation
-   (checked: identical outside the canvas to every other, to JPEG noise). */
-export const REFERENCE_ROOM = Object.freeze({ portrait: 'zz-top', landscape: 'wham' });
-export const SCENES = ['poster', 'room'];
+/** In the order they sit on the product, after the listing. */
+export const SCENES = ['poster', 'room', 'studio'];
+export const CANVAS_SHOTS = Object.keys(SHOT_FACES);   // room, studio
 
 export function parseArgs(argv) {
   const ids = [];
@@ -100,12 +112,17 @@ export function cdnUrl(ref) {
   const m = /^image-([a-f0-9]+)-(\d+x\d+)-(\w+)$/.exec(ref || '');
   return m ? `https://cdn.sanity.io/images/${PROJECT}/${DATASET}/${m[1]}-${m[2]}.${m[3]}` : null;
 }
+/** A file asset's URL from its reference (file-<id>-<ext>). */
+export function fileUrl(ref) {
+  const m = /^file-([a-f0-9]+)-(\w+)$/.exec(ref || '');
+  return m ? `https://cdn.sanity.io/files/${PROJECT}/${DATASET}/${m[1]}.${m[2]}` : null;
+}
 const refOf = (images, key) => (images || []).find((im) => im?._key === key)?.asset?._ref || null;
 
 /**
  * What to do for one product, from its draft and published documents. Pure.
  * @returns {{ok, reason?, base, draftId, slug, title, category, source, listing,
- *            orientation, current: {poster, room}, anchorable}}
+ *            orientation, current: {poster, room, studio}, anchorable, sceneId, printUrl, edgeColour, wrapMode}}
  */
 export function planFor(id, draft, published) {
   const base = String(id).replace(/^drafts\./, '');
@@ -123,52 +140,92 @@ export function planFor(id, draft, published) {
     ok: true, base, draftId: `drafts.${base}`, hasDraft: !!draft, rev: draft?._rev || null,
     slug: typeof doc.slug === 'object' ? doc.slug?.current : doc.slug, title: doc.title, category, source, listing,
     orientation: orientationOf(listing),
-    current: { poster: refOf(images, keyFor('poster')), room: refOf(images, keyFor('room')) },
+    current: Object.fromEntries(SCENES.map((s) => [s, refOf(images, keyFor(s))])),
     /* Mockups are inserted after images[_key=="listing"]; a product whose
        images have no such key cannot be patched safely (upload.mjs refuses
        the same). */
     anchorable: images.some((im) => im?._key === 'listing'),
+    sceneId: doc.classicSceneId || null,
+    printUrl: fileUrl(doc.printFile?.asset?._ref) || null,
+    edgeColour: doc.edgeColour || null,
+    wrapMode: doc.wrapMode || 'mirror',
   };
 }
 
 function defaultRun(cmd, args) {
-  const r = spawnSync(cmd, args, { cwd: REPO, encoding: 'utf8' });
-  return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}`.trim() };
+  const r = spawnSync(cmd, args, { cwd: REPO, encoding: 'utf8', maxBuffer: 64 << 20 });
+  return { status: r.status, out: `${r.stdout || ''}${r.stderr || ''}`.trim(), stdout: r.stdout || '' };
 }
 
-/** Render both mockups for one plan into <dir>/<slug>/. */
-export function renderPlan(plan, dir, { run = defaultRun, roomPlate }) {
+/** render.py's poster, into <dir>/<slug>/poster.jpg. */
+export function renderPoster(plan, dir, { run = defaultRun }) {
   fs.mkdirSync(path.join(dir, plan.slug), { recursive: true });
-  const files = {}, problems = [];
-  const poster = run('python', [path.join(REPO, 'tools/mockup/render.py'), '--slug', plan.slug, '--scenes', 'poster',
+  const r = run('python', [path.join(REPO, 'tools/mockup/render.py'), '--slug', plan.slug, '--scenes', 'poster',
     '--out', dir, '--force', ...(plan.source === 'draft listing' ? ['--from-draft'] : [])]);
   const pf = path.join(dir, plan.slug, 'poster.jpg');
-  if (poster.status === 0 && fs.existsSync(pf) && /poster\.jpg/.test(poster.out)) files.poster = pf;
-  else problems.push(`poster did not render: ${poster.out.split('\n').slice(-2).join(' ')}`);
-  const rf = path.join(dir, plan.slug, `${plan.slug}-room.jpg`);
-  const room = run('python', [path.join(REPO, 'tools/mockup/room.py'), '--plate', roomPlate, '--art', cdnUrl(plan.listing), '--out', rf]);
-  if (room.status === 0 && fs.existsSync(rf)) files.room = rf;
-  else problems.push(`room did not render: ${room.out.replace(/^\s*REFUSED:\s*/, '')}`);
-  return { files, problems };
+  return r.status === 0 && fs.existsSync(pf) && /poster\.jpg/.test(r.out)
+    ? { file: pf } : { problem: `poster did not render: ${r.out.split('\n').slice(-2).join(' ')}` };
 }
 
-/** One row per product: listing | poster | room, captioned. */
+/** canvas.py for one shot; its report is the last JSON line it prints. */
+export function renderCanvas(job, jobFile, { run = defaultRun }) {
+  fs.writeFileSync(jobFile, JSON.stringify(job, null, 1));
+  const r = run('python', [path.join(REPO, 'tools/mockup/canvas.py'), '--spec', jobFile]);
+  let report = null;
+  const line = String(r.stdout || r.out).trim().split('\n').reverse().find((l) => l.startsWith('{'));
+  try { report = line ? JSON.parse(line) : null; } catch { /* no report */ }
+  if (!report) return { problem: `${job.scene} did not render: ${r.out.split('\n').slice(-2).join(' ')}` };
+  const failed = report.checks.filter((c) => !c.ok);
+  return {
+    file: failed.length ? null : job.out, report,
+    problem: failed.length ? `${job.scene} FAILED ${failed.map((c) => `${c.name} (${JSON.stringify(c.bad || c)})`).join('; ')}` : null,
+  };
+}
+
+/**
+ * Where the print comes from, and the print files themselves.
+ * deps: { store (studio Blobs), origin (compose stub server), fetchImpl, makePrints, loadScene }
+ */
+export async function printsFor(plan, dir, deps) {
+  const work = path.join(dir, plan.slug, '_print');
+  let scene = null;
+  if (plan.sceneId) scene = await deps.loadScene(await deps.store(), plan.sceneId, path.join(work, 'art'));
+  const route = printRouteFor({ classicSceneId: plan.sceneId, printUrl: plan.printUrl }, { hasScene: !!scene });
+  if (plan.sceneId && !scene) return { problem: `its studio scene ${plan.sceneId} is not in the store` };
+  if (route.route === 'scene') {
+    const boxes = await captionBoxesOnSides({ svg: scene.svg, recipe: scene.recipe });
+    if (!boxes.ok) return { problem: `a caption box would show on a side: ${boxes.reason || JSON.stringify(boxes.outside)}`, boxes };
+    const prints = await deps.makePrints({ route: 'scene', ...scene }, { dir: work, origin: await deps.origin() });
+    return { route: 'scene', prints, boxes };
+  }
+  const url = route.masterUrl || `${cdnUrl(plan.listing)}`;
+  const res = await deps.fetchImpl(url);
+  if (!res.ok) return { problem: `the ${route.masterSource === 'listing' ? 'listing image' : 'print master'} would not download (${res.status})` };
+  const master = Buffer.from(await res.arrayBuffer());
+  const prints = await deps.makePrints({ route: 'master', master, orientation: plan.orientation, edgeColour: plan.edgeColour, wrapMode: plan.wrapMode },
+    { dir: work });
+  return { route: `master (${route.masterSource})`, prints, boxes: { ok: true, checked: 0, reason: 'no scene' } };
+}
+
+/** One row per product: listing | poster | room | studio, then its two close-ups, captioned. */
 export async function contactSheet(rows, outFile) {
   const sharp = require('sharp');
-  const W = 1500, cellH = 300, pad = 16, cap = 44;
+  const pad = 16, cap = 48, cellH = 300;
+  const cols = [['listingFile', 220], ['poster', 450], ['room', 450], ['studio', 450], ['corner', 200], ['side', 200]];
+  const W = pad + cols.reduce((a, [, w]) => a + w + pad, 0);
   const layers = [];
   let y = pad;
+  const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
   for (const r of rows) {
-    const cells = [r.listingFile, r.files.poster, r.files.room];
     let x = pad;
-    for (const f of cells) {
-      const w = f === r.listingFile ? 220 : 590;
+    for (const [k, w] of cols) {
+      const f = k === 'listingFile' ? r.listingFile : (r.files[k] || r.crops?.[k]);
       if (f && fs.existsSync(f)) layers.push({ input: await sharp(f).resize(w, cellH, { fit: 'contain', background: '#222' }).jpeg().toBuffer(), left: x, top: y });
       x += w + pad;
     }
-    const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    const label = `${r.title} — ${r.orientation}, from the ${r.source}${r.problems.length ? ` — ${r.problems.join('; ')}` : ''}`;
-    layers.push({ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${cap}"><text x="${pad}" y="28" font-family="Arial" font-size="20" font-weight="700" fill="${r.problems.length ? '#c00' : '#111'}">${esc(label).slice(0, 150)}</text></svg>`), left: 0, top: y + cellH + 4 });
+    const checks = r.checks ? Object.entries(r.checks).map(([s, c]) => `${s} ${c.ok ? 'pass' : 'FAIL'}`).join(', ') : '';
+    const label = `${r.title} (${r.slug}) — ${r.orientation}, print ${r.route || '—'}${checks ? ` — ${checks}` : ''}${r.problems.length ? ` — ${r.problems.join('; ')}` : ''}`;
+    layers.push({ input: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${cap}"><text x="${pad}" y="30" font-family="Arial" font-size="20" font-weight="700" fill="${r.problems.length ? '#c00' : '#111'}">${esc(label).slice(0, 230)}</text></svg>`), left: 0, top: y + cellH + 4 });
     y += cellH + cap + pad;
   }
   await sharp({ create: { width: W, height: Math.max(y, 100), channels: 3, background: '#f4f1ea' } }).composite(layers).jpeg({ quality: 85 }).toFile(outFile);
@@ -177,7 +234,34 @@ export async function contactSheet(rows, outFile) {
 
 const stampNow = () => new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
 
-export async function main(argv = process.argv.slice(2), { client = null, run = defaultRun, log = console.log, fetchImpl = fetch, docsRoot = DOCS_ROOT } = {}) {
+/** The studio Blobs store and the stub server, opened once, only if a product needs them. */
+function lazyDeps({ store, origin, fetchImpl, makePrints, loadScene }) {
+  let storeP = null, server = null;
+  return {
+    fetchImpl, makePrints, loadScene,
+    store: () => storeP || (storeP = store ? Promise.resolve(store) : (async () => {
+      const { getStore } = await import('@netlify/blobs');
+      const { resolveCredentials } = await import('./render-sweep.mjs');
+      const { siteID, token } = resolveCredentials();
+      if (!siteID || !token) throw new Error('no Netlify site id / token for the studio store (see render-sweep.mjs resolveCredentials)');
+      return getStore({ name: 'studio', siteID, token });
+    })()),
+    origin: async () => {
+      if (origin) return origin;
+      if (!server) {
+        const { startServer } = await import('./compose.mjs');
+        server = await startServer({ mode: 'stub' });
+      }
+      return server.origin;
+    },
+    close: async () => { if (server) await server.close(); },
+  };
+}
+
+export async function main(argv = process.argv.slice(2), {
+  client = null, run = defaultRun, log = console.log, fetchImpl = fetch, docsRoot = DOCS_ROOT,
+  store = null, origin = null, makePrints = printFiles, loadScene = loadStudioScene,
+} = {}) {
   const { ids: given, csv, apply, out } = parseArgs(argv);
   let ids = given;
   if (csv) {
@@ -190,46 +274,63 @@ export async function main(argv = process.argv.slice(2), { client = null, run = 
   const bases = [...new Set(ids.map((i) => i.replace(/^drafts\./, '')))];
   const docs = await sanity.fetch('*[_id in $ids]', { ids: [...bases, ...bases.map((b) => `drafts.${b}`)] });
   const plans = bases.map((b) => planFor(b, docs.find((d) => d._id === `drafts.${b}`) || null, docs.find((d) => d._id === b) || null));
-
-  /* Reference room plates, read once per orientation. */
-  const refPlates = {};
-  for (const o of Object.keys(REFERENCE_ROOM)) {
-    const ref = await sanity.fetch('*[_type == "product" && slug.current == $s && !(_id in path("drafts.**"))][0].images[_key == "mockup-room"][0].asset._ref', { s: REFERENCE_ROOM[o] });
-    refPlates[o] = cdnUrl(ref);
-  }
+  const deps = lazyDeps({ store, origin, fetchImpl, makePrints, loadScene });
 
   const stamp = stampNow();
   log(`\n  ${plans.length} product(s)${apply ? '' : '  — PREVIEW: renders and a contact sheet, nothing sent'}`);
   const results = [];
   const byFolder = new Map();
-  for (const p of plans) {
-    if (!p.ok) { log(`  ${p.title || p.base}: SKIPPED — ${p.reason}`); results.push({ ...p, result: 'skipped' }); continue; }
-    const dir = out ? path.resolve(out) : path.join(docsRoot, CATEGORY_FOLDER[p.category], '_mockups', stamp);
-    const plate = cdnUrl(p.current.room) || refPlates[p.orientation];
-    const { files, problems } = renderPlan(p, dir, { run, roomPlate: plate });
-    /* The listing itself, for the sheet. */
-    const listingFile = path.join(dir, p.slug, 'listing.jpg');
-    try {
-      const res = await fetchImpl(`${cdnUrl(p.listing)}?w=600`);
-      if (res.ok) fs.writeFileSync(listingFile, Buffer.from(await res.arrayBuffer()));
-    } catch { /* the sheet just has no listing thumbnail */ }
-    const row = { ...p, dir, files, problems, listingFile, plateFrom: p.current.room ? 'its own room mockup' : `${REFERENCE_ROOM[p.orientation]}'s room mockup` };
-    log(`  ${p.title} (${p.category.replace('comic-book-', '')}, ${p.orientation}) from the ${p.source}; room plate: ${row.plateFrom}`);
-    log(`    poster ${files.poster ? 'rendered' : 'FAILED'} · room ${files.room ? 'rendered' : 'FAILED'}`
-      + `   now on the draft: poster ${p.current.poster ? 'yes' : 'none'}, room ${p.current.room ? 'yes' : 'none'}`);
-    for (const pr of problems) log(`    ! ${pr}`);
-    if (!byFolder.has(dir)) byFolder.set(dir, []);
-    byFolder.get(dir).push(row);
-    results.push(row);
+  try {
+    for (const p of plans) {
+      if (!p.ok) { log(`  ${p.title || p.base}: SKIPPED — ${p.reason}`); results.push({ ...p, result: 'skipped', problems: [p.reason] }); continue; }
+      const dir = out ? path.resolve(out) : path.join(docsRoot, CATEGORY_FOLDER[p.category], '_mockups', stamp);
+      const pdir = path.join(dir, p.slug);
+      fs.mkdirSync(pdir, { recursive: true });
+      const files = {}, problems = [], checks = {};
+      let crops = {}, route = null, boxes = null;
+
+      const poster = renderPoster(p, dir, { run });
+      if (poster.file) files.poster = poster.file; else problems.push(poster.problem);
+
+      let pr;
+      try { pr = await printsFor(p, dir, deps); } catch (e) { pr = { problem: `the print would not render: ${e.message}` }; }
+      route = pr.route || null; boxes = pr.boxes || null;
+      if (pr.problem) problems.push(`room and studio SKIPPED — ${pr.problem}`);
+      else {
+        for (const shot of CANVAS_SHOTS) {
+          const job = canvasJob(shot, p.orientation, pr.prints, path.join(pdir, `${p.slug}-${shot}.jpg`), shot === 'studio' ? pdir : null);
+          const r = renderCanvas(job, path.join(pdir, '_print', `${shot}.job.json`), { run });
+          checks[shot] = { ok: !r.problem, checks: r.report?.checks || null, sides: r.report?.sides || null };
+          if (r.file) files[shot] = r.file;
+          if (r.problem) problems.push(r.problem);
+          if (shot === 'studio' && r.report?.crops) crops = r.report.crops;
+        }
+      }
+      const listingFile = path.join(pdir, 'listing.jpg');
+      try {
+        const res = await fetchImpl(`${cdnUrl(p.listing)}?w=600`);
+        if (res.ok) fs.writeFileSync(listingFile, Buffer.from(await res.arrayBuffer()));
+      } catch { /* the sheet just has no listing thumbnail */ }
+      const row = { ...p, dir, files, problems, checks, crops, route, boxes, listingFile };
+      log(`  ${p.title} (${p.category.replace('comic-book-', '')}, ${p.orientation}) from the ${p.source}; print: ${route || 'none'}`);
+      log(`    ${SCENES.map((s) => `${s} ${files[s] ? 'ok' : 'FAILED'}`).join(' · ')}`
+        + `   now on the draft: ${SCENES.map((s) => `${s} ${p.current[s] ? 'yes' : 'none'}`).join(', ')}`);
+      for (const pr2 of problems) log(`    ! ${pr2}`);
+      if (!byFolder.has(dir)) byFolder.set(dir, []);
+      byFolder.get(dir).push(row);
+      results.push(row);
+    }
+  } finally {
+    await deps.close();
   }
   for (const [dir, rows] of byFolder) {
     const sheet = await contactSheet(rows, path.join(dir, 'contact-sheet.jpg'));
     log(`\n  contact sheet: ${sheet}`);
-    fs.writeFileSync(path.join(dir, 'mockups-run.json'), JSON.stringify(rows.map(({ problems, files, ...r }) => ({ ...r, files, problems })), null, 1));
+    fs.writeFileSync(path.join(dir, 'mockups-run.json'), JSON.stringify(rows, null, 1));
   }
   if (!apply) { log('\n  preview: nothing uploaded, nothing patched. --apply to write the drafts.\n'); return { exitCode: results.some((r) => r.problems?.length) ? 1 : 0, results }; }
 
-  /* ---- apply ---- */
+  /* ---- apply: only products whose three shots all rendered and passed ---- */
   for (const r of results.filter((x) => x.ok && !x.problems.length)) {
     if (!r.anchorable) { log(`  ${r.title}: NOT WRITTEN — its images have no "listing" entry to put mockups after`); r.result = 'refused'; continue; }
     const fresh = await sanity.fetch('*[_id in $ids]', { ids: [r.base, r.draftId] });
@@ -266,7 +367,7 @@ export async function main(argv = process.argv.slice(2), { client = null, run = 
   return { exitCode: results.some((r) => r.result === 'refused' || r.problems?.length) ? 1 : 0, results };
 }
 
-export { altFor };
+export { altFor, PRINT_SIZE };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().then((r) => process.exit(r.exitCode), (e) => { console.error(`  failed: ${e.message}`); process.exit(1); });

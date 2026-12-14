@@ -28,10 +28,22 @@
  * the size, so FIT is per template and never per order.
  */
 
-/** Inches of design beyond the face, per finish. Poster has no wrap. */
 import { SIZE_INCHES } from './sizes.mjs';
 
+/** Inches of design beyond the face, per finish. Poster has no wrap. */
 export const WRAP = { poster: 0, standard: 1.5, gallery: 2.5 };
+
+/**
+ * How deep the stretcher bar is, in mm, per finish: the strip of the wrap that
+ * shows on the side of the hung canvas, starting at the fold. The rest of the
+ * wrap goes round the back. Standard is 18 mm and Premium Gallery 38 mm, as the
+ * site sells them; the lifestyle mockups show exactly this much of the print
+ * file on each side (tools/mockup/canvas.py).
+ */
+export const DEPTH_MM = { poster: 0, standard: 18, gallery: 38 };
+
+/** The side's depth in pixels of a 300 dpi print file (fractional: it is a measurement). */
+export const depthPxFor = (finish, dpi = 300) => (DEPTH_MM[finish] || 0) / 25.4 * dpi;
 
 /**
  * Whether a template pads or crops when the face is not its own shape.

@@ -77,6 +77,7 @@ export const productBySlugQuery = `
     category,
     description,
     images[] {
+      _key,
       asset-> { _id, url },
       alt,
       "lqip": asset->metadata.lqip,
