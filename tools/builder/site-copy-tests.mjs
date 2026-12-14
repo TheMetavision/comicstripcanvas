@@ -133,25 +133,55 @@ console.log('\n6. covers are Classic only: no style choice, no full bleed, anywh
   ok(!/fullBleed \{/.test(read('src/lib/queries.ts')), 'the product query no longer reads the full-bleed slot');
 }
 
-console.log('\n7. covers A to Z by title, accents folded; nothing else reordered');
+console.log('\n7. covers, icons and strips A to Z by title, accents folded; nothing else reordered');
 {
-  const { sortCovers, withCoversInTitleOrder, titleSortKey } = await import('../../src/lib/cover-order.ts');
+  const { sortCovers, sortByTitle, withCoversInTitleOrder, withCategoriesInTitleOrder, titleSortKey, TITLE_ORDERED } = await import('../../src/lib/catalogue-order.ts');
   const t = (xs) => xs.map((x) => x.title);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const sorted = t(sortCovers([{ title: 'Kylie' }, { title: 'Kylian Mbappé' }, { title: 'adele' }, { title: 'Zorro' }, { title: 'Édith Piaf' }, { title: 'Bob Marley' }]));
-  ok(JSON.stringify(sorted) === JSON.stringify(['adele', 'Bob Marley', 'Édith Piaf', 'Kylian Mbappé', 'Kylie', 'Zorro']),
-    'case-insensitive, accents folded: Mbappé under K, Édith under E', sorted.join(' | '));
+  ok(same(sorted, ['adele', 'Bob Marley', 'Édith Piaf', 'Kylian Mbappé', 'Kylie', 'Zorro']),
+    'covers: case-insensitive, accents folded: Mbappé under K, Édith under E (unchanged)', sorted.join(' | '));
   ok(titleSortKey('Kylian Mbappé') === 'kylian mbappe', 'the key folds é to e');
+  ok(same(TITLE_ORDERED, ['comic-book-covers', 'comic-book-icons', 'comic-book-strips']), 'covers, icons and strips are title-ordered; personalised is not');
+
+  const icons = t(sortByTitle([{ title: 'The Rolling Stones' }, { title: 'Zinédine Zidane' }, { title: '6ix9ine' }, { title: 'Albert Einstein' },
+    { title: 'Éric Cantona' }, { title: 'thierry henry' }, { title: 'Bruce Lee' }]));
+  ok(same(icons, ['6ix9ine', 'Albert Einstein', 'Bruce Lee', 'Éric Cantona', 'The Rolling Stones', 'thierry henry', 'Zinédine Zidane']),
+    'icons: a digit first (6ix9ine), Éric under E, "The ..." under T, case ignored', icons.join(' | '));
+  const strips = t(sortByTitle([{ title: 'Taxi Driver' }, { title: 'The Godfather' }, { title: 'Amélie' }, { title: '2001: A Space Odyssey' }, { title: 'Ghostbusters' }]));
+  ok(same(strips, ['2001: A Space Odyssey', 'Amélie', 'Ghostbusters', 'Taxi Driver', 'The Godfather']),
+    'strips: the same rules', strips.join(' | '));
+  const input = [{ title: 'B' }, { title: 'A' }];
+  sortByTitle(input);
+  ok(same(t(input), ['B', 'A']) && same(sortByTitle(null), []), 'a new array; the input is left as it was; null is empty');
+
+  const C = 'comic-book-covers', I = 'comic-book-icons', S = 'comic-book-strips', P = 'personalised';
   const mixed = [
-    { title: 'Zorro', category: 'comic-book-covers' }, { title: 'Icon B', category: 'comic-book-icons' },
-    { title: 'Adele', category: 'comic-book-covers' }, { title: 'Icon A', category: 'comic-book-icons' },
-    { title: 'Mbappé', category: 'comic-book-covers' },
+    { title: 'Zorro', category: C }, { title: 'The Who', category: I }, { title: 'Wedding Strip', category: P },
+    { title: 'Taxi Driver', category: S }, { title: 'Adele', category: C }, { title: '6ix9ine', category: I },
+    { title: 'Mystery Item' }, { title: 'Amélie', category: S }, { title: 'Éric Cantona', category: I },
+    { title: 'Baby Cover', category: P }, { title: 'Mbappé', category: C },
   ];
-  ok(JSON.stringify(t(withCoversInTitleOrder(mixed))) === JSON.stringify(['Adele', 'Icon B', 'Mbappé', 'Icon A', 'Zorro']),
-    'All Products: the covers A to Z in the places covers hold; the icons exactly where sortOrder put them');
+  const out = withCategoriesInTitleOrder(mixed);
+  ok(same(t(out), ['Adele', '6ix9ine', 'Wedding Strip', 'Amélie', 'Mbappé', 'Éric Cantona', 'Mystery Item', 'Taxi Driver', 'The Who', 'Baby Cover', 'Zorro']),
+    'All Products: each category A to Z within its own slots', t(out).join(' | '));
+  ok(out.every((r, i) => r.category === mixed[i].category), 'every slot keeps its category: nothing crosses into another category\'s place');
+  ok(out[2] === mixed[2] && out[6] === mixed[6] && out[9] === mixed[9], 'personalised and uncategorised items stay exactly where sortOrder put them');
+  ok(same(t(mixed).slice(0, 2), ['Zorro', 'The Who']), 'and the input list is not changed');
+  ok(same(t(withCoversInTitleOrder(mixed)).slice(0, 6), ['Adele', 'The Who', 'Wedding Strip', 'Taxi Driver', 'Mbappé', '6ix9ine']),
+    'withCoversInTitleOrder still moves only the covers');
+
   ok(/const products = sortCovers\(await sanityClient\.fetch\(productsByCategoryQuery, \{ category: 'comic-book-covers' \}\)/.test(read('src/pages/store/comic-book-covers.astro')),
     'the covers page lists them A to Z');
-  ok(/withCoversInTitleOrder\(await sanityClient\.fetch\(allProductsQuery\)/.test(read('src/pages/store/index.astro')), 'and so does All Products, filtered to covers');
-  ok(/order\(sortOrder asc\)/.test(read('src/lib/queries.ts')), 'the query still orders by sortOrder: the values and the other categories are untouched');
+  ok(/const products = sortByTitle\(await sanityClient\.fetch\(productsByCategoryQuery, \{ category: 'comic-book-icons' \}\)/.test(read('src/pages/store/comic-book-icons.astro')),
+    'the icons page lists them A to Z');
+  ok(/const products = sortByTitle\(await sanityClient\.fetch\(productsByCategoryQuery, \{ category: 'comic-book-strips' \}\)/.test(read('src/pages/store/comic-book-strips.astro')),
+    'the strips page lists them A to Z');
+  ok(!/sortByTitle|catalogue-order/.test(read('src/pages/store/personalised.astro')), 'the personalised page keeps sortOrder');
+  ok(/withCategoriesInTitleOrder\(await sanityClient\.fetch\(allProductsQuery\)/.test(read('src/pages/store/index.astro')), 'and so does All Products, per category');
+  ok(/compareTitles\(a\.dataset\.title/.test(read('src/scripts/product-filter.js')), 'the All Products "Name: A-Z" option sorts by the same key');
+  ok(/order\(sortOrder asc\)/.test(read('src/lib/queries.ts')) && /order\(sortOrder asc\)\[0\.\.5\]\.images\[0\]/.test(read('src/pages/index.astro')),
+    'the queries still order by sortOrder: the values and the homepage strips are untouched');
 }
 
 console.log(`\n${pass} passed, ${fail} failed.`);

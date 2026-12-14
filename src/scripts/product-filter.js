@@ -27,6 +27,8 @@
  * functions above, and toggles display.
  */
 
+import { compareTitles } from '../lib/catalogue-order.ts';
+
 /** Trimmed and lower-cased, and safe on null. */
 export const normalise = (s) => String(s ?? '').trim().toLowerCase();
 
@@ -135,7 +137,8 @@ export function initProductFilter({
     } else if (val === 'price-desc') {
       sorted.sort((a, b) => parseFloat(b.dataset.price || '0') - parseFloat(a.dataset.price || '0'));
     } else if (val === 'name-az') {
-      sorted.sort((a, b) => (a.dataset.title || '').localeCompare(b.dataset.title || ''));
+      /* The same A to Z as the listings themselves: accents folded, case-insensitive. */
+      sorted.sort((a, b) => compareTitles(a.dataset.title || '', b.dataset.title || ''));
     }
     sorted.forEach((item) => grid.appendChild(item));
   }

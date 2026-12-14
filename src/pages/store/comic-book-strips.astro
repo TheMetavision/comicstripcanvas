@@ -7,8 +7,11 @@ import { sanityClient } from '../../lib/sanity';
 import { productsByCategoryQuery } from '../../lib/queries';
 import FAQSection from '../../components/FAQSection.astro';
 import { faqsFor } from '../../lib/faqs';
+import { sortByTitle } from '../../lib/catalogue-order';
 
-const products = await sanityClient.fetch(productsByCategoryQuery, { category: 'comic-book-strips' });
+/* A to Z by title (accents folded), not sortOrder: a new strip falls into place
+   by its name (src/lib/catalogue-order.ts). */
+const products = sortByTitle(await sanityClient.fetch(productsByCategoryQuery, { category: 'comic-book-strips' }) || []);
 const faqs = await faqsFor('comic-book-strips');
 if (!products?.length) throw new Error('[store] Sanity returned no products'); // fail the build, not ship an empty listing
 ---
