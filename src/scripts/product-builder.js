@@ -393,6 +393,9 @@ export function initProductBuilder() {
       }, {
         id: 'attribution', label: 'attribution', value: '— your name here —', boxRef: 'attribution',
         baseSize: 104.2, rot: 0, colours: ['#FFFFFF'], wrap: true,
+        /* Shown as "– Name –" like the cover's name line. Display only: not
+           nameLine, which also brings the placeholder and the barcode. */
+        dashes: true,
       }],
     };
     t.resize = (sz) => {
@@ -1441,8 +1444,9 @@ export function initProductBuilder() {
     f.resolved = Math.round(size * 10) / 10; f.lines = lines.length;
   }
   /* ---------- the new cover layout's fitted text ---------- */
-  /** What a field shows: the name line as "– Name –", everything else as typed. */
-  const shownValue = (f) => (f.nameLine ? nameLine(f.value) : String(f.value ?? ''));
+  /** What a field shows: the cover's name line and the icons' attribution as
+      "– Name –", everything else as typed. The value itself is never changed. */
+  const shownValue = (f) => (f.nameLine || f.dashes ? nameLine(f.value) : String(f.value ?? ''));
   /** A field the customer does not type: the day box shows the issue date's day. */
   const derivedField = (f) => !!(T && T.layout) && f.dateRole === 'day';
   /** Write lines already placed (cover-text.js) into a field's text element. */

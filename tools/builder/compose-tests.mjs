@@ -1489,6 +1489,15 @@ if (buildOk) {
         ok(COMIC_PALETTE.some((p) => p.hex === rl.boxes.find((x) => x.id === 'quote').fillColour) && rl.boxes.find((x) => x.id === 'attribution').fillColour === '#fff200'
           && ta(rl).colours[0] === '#ffffff', 'landscape: palette quote box, hex attribution box, white text even on yellow');
         ok(tq(ru).value === 'Same words here.' && ta(ru).value === '— Someone', 'the words are the sheet\'s');
+        {
+          /* Display only: the recipe keeps the sheet's "— Someone", the picture shows "– Someone –". */
+          const shows = [['icon-under', 'Someone'], ['icon-land', 'Someone Else']].map(([s, who]) => {
+            const t = fs.readFileSync(path.join(iout, `${s}.scene.svg`), 'utf8');
+            return t.includes(`\u2013 ${who} \u2013`) && !t.includes(`\u2014 ${who}`);
+          });
+          ok(shows.every(Boolean),
+            'the attribution box shows "– Someone –", portrait and landscape, as the cover\'s name line does');
+        }
         ok(icons.rows.every((r) => r.result !== 'failed'), 'no failures', icons.rows.map((r) => `${r.slug}:${r.result}`).join(' '));
         const bad = await main(['--kind', 'posters', '--csv', icsv], { log: quiet, fetchImpl, findFace: faceFor });
         ok(bad.exitCode === 2, 'an unknown --kind is refused before anything runs');

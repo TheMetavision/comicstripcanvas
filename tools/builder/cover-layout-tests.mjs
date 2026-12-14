@@ -573,6 +573,20 @@ say('\n11. the caption: "– Name –", white with a black key line, fitted to t
   const doubled = ['- Teddy -', '\u2014Teddy\u2014', '\u2013 Teddy \u2013', '\uFFFD Teddy \uFFFD', ' -- Teddy'].map(nameLine);
   ok(doubled.every((v) => v === '\u2013 Teddy \u2013'), 'existing dashes, em dashes and mis-read dashes are stripped first: never doubled', doubled.join(' | '));
   ok(nameLine('') === '' && nameLine(' - ') === '', 'no name, no dashes');
+  /* The icons' attribution box shows its words the same way (display only). */
+  const fam = ['— The Hendersons', 'The Hendersons', '– The Hendersons –'].map(nameLine);
+  ok(fam.every((v) => v === '– The Hendersons –'), 'icon attribution: "— The Hendersons", "The Hendersons", "– The Hendersons –" all show "– The Hendersons –"', fam.join(' | '));
+  ok(nameLine(nameLine('— Someone')) === nameLine('— Someone'), 'and applying it twice changes nothing (a reopened scene stays as it is)');
+  {
+    const src = fs.readFileSync(path.join(REPO, 'src/scripts/product-builder.js'), 'utf8');
+    const attr = (src.match(/id: 'attribution', label: 'attribution'[\s\S]*?\}/) || [''])[0];
+    ok(/\bdashes: true\b/.test(attr) && !/nameLine/.test(attr.replace(/\/\*[\s\S]*?\*\//g, '')),
+      'the icon template\'s attribution (portrait and landscape share it) carries the display flag, not nameLine');
+    ok(/const shownValue = \(f\) => \(f\.nameLine \|\| f\.dashes \? nameLine\(f\.value\)/.test(src),
+      'the builder shows a flagged field through nameLine');
+    ok(/f\.nameLine && MODE !== 'studio' \? \{ \.\.\.f, value: NAME_PLACEHOLDER \}/.test(src) && /find\(\(f\) => f\.nameLine\)/.test(src) && !/f\.dashes[^\n]*(NAME_PLACEHOLDER|barcode)/i.test(src),
+      'the placeholder and the barcode still follow nameLine only: the icon attribution gets neither');
+  }
   const F = classicFields(COVER_FIELDS);
   for (const id of ['caption-1', 'caption-2']) {
     const f = F.find((x) => x.id === id);
