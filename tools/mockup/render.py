@@ -209,6 +209,11 @@ def aspect_warning(scene_name, quad_name, corners, art_w, art_h, image_size,
     """
     Say so when the artwork will not fit the face without distorting.
 
+    Room and studio faces only. The poster faces carry a `sheet` built by
+    poster_sheet.py to the artwork's true shape and are held to it within 2%
+    by poster_sheet.check_sheet -- a refusal, not a warning -- so their old
+    acceptedAspect (a squashed shape, accepted in September) is gone.
+
     -- unless the mismatch has already been accepted ------------------------
 
     These scenes do not match the catalogue's shapes and are not going to. The
@@ -300,6 +305,11 @@ def record_accepted_aspects(scenes_dir, corners_path, corners):
             print(f"  {name}: cannot read the scene, skipped")
             continue
         for q in info["quads"]:
+            if q.get("sheet"):
+                # A poster sheet is checked against the artwork's true shape on
+                # every render (poster_sheet.check_sheet); there is nothing to accept.
+                print(f"  {name:20s} {q['name']:22s} has a built sheet; not accepted, checked")
+                continue
             before = q.get("acceptedAspect")
             a = quad_aspect(quad_of(q, nudged=False))
             q["acceptedAspect"] = round(a, 4)
@@ -779,6 +789,28 @@ def render_product(product, scenes, corners, shading_dir, edges_dir, out_dir, fo
             continue
         edge = cv2.imread(os.path.join(edges_dir, scene_name + ".png"), cv2.IMREAD_GRAYSCALE)
         gain = SCENE_SHADING_GAIN.get(name, 1.0)
+        sheet = next((q["sheet"] for q in info["quads"] if q.get("sheet")), None)
+        if sheet:
+            # The poster: a sheet of the artwork's true shape built on the table
+            # (poster_sheet.py). Refused, not rendered, if it is not that shape.
+            import poster_sheet as PS
+            ok, why = PS.check_sheet(sheet, (scene.shape[1], scene.shape[0]), orientation)
+            if not ok:
+                log(f"     {scene_name}: REFUSED -- {why}")
+                continue
+            res = render_sheet(art, scenes, sheet, log)
+            if res is None:
+                log(f"     {scene_name}: cannot read the sheet's plate or light")
+                continue
+            out, cropped = res
+            if cropped:
+                log(f"     {scene_name}: artwork {aw}x{ah} is not the sheet's {sheet['aspect']:.4f}:1; "
+                    f"centre cropped to it rather than squashed")
+            path = os.path.join(dest, name + ".jpg")
+            cv2.imwrite(path, out, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+            written.append((name, out.shape[1], out.shape[0], 1))
+            log(f"     {name+'.jpg':12s} {out.shape[1]}x{out.shape[0]}  from {scene_name}  (sheet {why})")
+            continue
         for q in info["quads"]:
             # The clicked geometry, not the nudged face. A nudge is a
             # two-pixel correction to where the artwork stops, not a claim
@@ -825,6 +857,20 @@ def render_product(product, scenes, corners, shading_dir, edges_dir, out_dir, fo
         log(f"     {name+'.jpg':12s} {out.shape[1]}x{out.shape[0]}  from {scene_name}  ({len(info['quads'])} face(s))")
     return {"slug": slug, "orientation": orientation, "artwork": [aw, ah],
             "written": written, "aspectWarnings": warned}
+
+
+def render_sheet(art, scenes, sheet, log=print):
+    """The poster shot on a built sheet, at OUT_LONG_SIDE: (image, cropped?) or None."""
+    import poster_sheet as PS
+    import canvas as CV
+    plate = cv2.imread(os.path.join(scenes, sheet["plate"]))
+    light = cv2.imread(os.path.join(scenes, sheet["light"]), cv2.IMREAD_UNCHANGED)
+    if plate is None or light is None:
+        return None
+    art, cropped = PS.fit_to_sheet(art, float(sheet["aspect"]))
+    out, _ = PS.compose_sheet(art, plate, light.astype(np.float32) / 32768.0, sheet["corners"],
+                              OUT_LONG_SIDE, CV.coverage, CV.prepare_art, CV.warp_quad)
+    return out, cropped
 
 
 def main():

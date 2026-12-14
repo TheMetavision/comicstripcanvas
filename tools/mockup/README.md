@@ -213,10 +213,9 @@ square icon is 50% off portrait and 33% off landscape, so it fails without
 needing a rule of its own.
 
 The comparison is against the catalogue shape rather than the face's own
-measured proportions, because the faces do not match the catalogue and never
-will — the portrait poster is about 9% off and the landscape one 20%, and that
-difference has been looked at and accepted. Comparing against the face would
-reject the very renders Alan approved.
+measured proportions. The poster faces now match the catalogue exactly (see
+"The poster sheet" below); room and studio faces are judged by their own
+checks.
 
 All 244 comic icons are within 0.03% of 2:3 or 3:2, so the gate currently never
 fires. That is why `test_aspect_gate.py` exists: a gate that never fires on the
@@ -235,8 +234,41 @@ per-face:
 - `mesh` — poster faces only: twelve points, derived from the corners by
   `fit-mesh.py`, because a poster on a table bows and four corners cannot say
   so.
-- `acceptedAspect` — the face's signed-off shape. A face that moves more than
-  2% from it warns loudly; one that stays put says nothing.
+- `acceptedAspect` — room and studio faces only: the face's signed-off image
+  shape. A face that moves more than 2% from it warns loudly. The poster faces
+  no longer carry one: they carry a `sheet` instead (below).
+- `sheet` — poster faces only, written by `poster_sheet.py --build`: the
+  corners of the sheet the artwork goes on, the focal they were built at, and
+  the cleaned plate and light map they are drawn onto.
+
+## The poster sheet
+
+The September poster faces were 5% (portrait) and 23% (landscape) off the
+artwork's true shape, measured on the table plane, so every poster was
+squashed. The table photographs themselves carry a sheet of that wrong shape,
+so re-clicking the corners could never fix it. `poster_sheet.py --build`
+instead builds a sheet of the right shape on the table:
+
+- the plate's own near edge and side lines are fitted from its gradients;
+- the far edge is placed so the rectangle is exactly 2:3 or 3:2 in perspective,
+  at an assumed 50 mm full-frame focal (2133 px on these 1536 px plates).
+  The focal is assumed because the plates' own vanishing points give anything
+  from 52 to 72 mm with two pixels of corner jitter;
+- the part of the old sheet the new one does not cover is cleaned from the
+  surrounding table (`poster-<o>-sheet.png` in Mockup Scenes), and nothing
+  else in the plate changes;
+- the table's light across the sheet is kept as `poster-<o>-sheet-light.png`
+  and applied to the artwork (it only ever darkens), with a soft contact
+  shadow outside the sheet.
+
+`render.py` refuses a poster scene whose sheet is more than 2% from the
+artwork's shape, or whose corners imply a different focal from the one
+recorded. Artwork more than 2% off its catalogue shape is centre-cropped to the
+sheet, never squashed. Rebuild with:
+
+    python tools/mockup/poster_sheet.py --build
+
+Tests: `python tools/mockup/test_poster_sheet.py`.
 
 `scene_guard.py` refuses to run any tool when a scene on disk is not the size
 its corners were measured in. That check exists because the scenes were once

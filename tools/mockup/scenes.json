@@ -90,7 +90,32 @@
             412.6
           ]
         ],
-        "acceptedAspect": 0.8644
+        "sheet": {
+          "corners": [
+            [
+              234.025,
+              47.206
+            ],
+            [
+              886.151,
+              30.968
+            ],
+            [
+              1106.985,
+              914.127
+            ],
+            [
+              242.542,
+              997.892
+            ]
+          ],
+          "focalPx": 2133.333,
+          "focalMm35": 50.0,
+          "aspect": 0.666667,
+          "plate": "poster-portrait-sheet.png",
+          "light": "poster-portrait-sheet-light.png",
+          "builtBy": "tools/mockup/poster_sheet.py --build"
+        }
       }
     ],
     "size": [
@@ -327,7 +352,32 @@
             398.4
           ]
         ],
-        "acceptedAspect": 1.4287
+        "sheet": {
+          "corners": [
+            [
+              202.834,
+              301.447
+            ],
+            [
+              1124.23,
+              280.612
+            ],
+            [
+              1250.619,
+              813.997
+            ],
+            [
+              139.827,
+              862.82
+            ]
+          ],
+          "focalPx": 2133.333,
+          "focalMm35": 50.0,
+          "aspect": 1.5,
+          "plate": "poster-landscape-sheet.png",
+          "light": "poster-landscape-sheet-light.png",
+          "builtBy": "tools/mockup/poster_sheet.py --build"
+        }
       }
     ],
     "size": [
