@@ -125,6 +125,12 @@ say('\n2. /admin/api/studio-open');
   const nb = await body(none);
   ok(none.status === 404 && nb.error === 'no-scene' && nb.message === NO_SCENE_MESSAGE, 'no retained scene: 404 no-scene, with the message', nb.message);
   ok((await call('/admin/api/studio-open/NOPE')).status === 404, 'no such product: 404');
+  /* Covers are Classic only from December 2026: a full-bleed design is never opened. */
+  studio().set(sceneKey('PROD1', 'fullBleed'), JSON.stringify({ svg: '<svg/>', recipe: { ...RECIPE, template: 'cover-fullbleed' }, images: {} }));
+  const fb = await call('/admin/api/studio-open/PROD1?style=fullBleed');
+  const fbb = await body(fb);
+  ok(fb.status === 404 && fbb.error === 'no-scene' && /Classic only/.test(fbb.message),
+    'a full-bleed design is not opened, even where its scene exists', `${fb.status} ${fbb.message}`);
 
   const up = 'studio/up-' + 'b'.repeat(32) + '/art.png';
   studio().set(sceneKey('PROD1', 'classic'), JSON.stringify({ svg: '<svg/>', recipe: RECIPE, images: { art: up } }));
@@ -228,7 +234,8 @@ if (buildOk) {
     p.on('response', (r) => { if (r.status() >= 400) missing.push(`${r.status()} ${r.url().replace(server.origin, '')}`); });
     const before = server.stored.size;
     await p.click('#openDesignOpen');
-    await p.click('#openStyle button[data-style="classic"]');
+    /* Classic only (December 2026): there is no Style row to choose from. */
+    ok(!(await p.$('#openStyle')), 'Open has no Style row: a design opens as Classic');
     await p.fill('#openSearch', 'Fixture');
     await p.waitForSelector('#openResults button', { timeout: 15000 });
     await p.click('#openResults button');
@@ -269,11 +276,11 @@ if (buildOk) {
     const rep = await p.evaluate(() => ({
       box: !document.querySelector('#replaceBox').hidden,
       pick: document.querySelector('#replacePick').textContent,
-      style: document.querySelector('#replaceStyle button[aria-pressed="true"]').dataset.style,
+      style: document.querySelector('#replaceStyle') ? 'a style row' : 'classic',   // Classic only: no row
       confirm: !document.querySelector('#replaceCompare').hidden,
     }));
     ok(rep.box && rep.confirm && /Fixture One/.test(rep.pick) && rep.style === 'classic',
-      'Replace artwork is open, aimed at the same product and style', `${rep.pick} · ${rep.style}`);
+      'Replace artwork is open, aimed at the same product, Classic (no style row)', `${rep.pick} · ${rep.style}`);
 
     const edited = await p.evaluate(() => {
       const H = window.__cscStudio;

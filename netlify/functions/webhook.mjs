@@ -445,9 +445,10 @@ async function fulfilOrder(session) {
           const printFile = item.personalisationId
             ? null
             : (row?.[item.artworkStyle] || null);
-          /* A style is worth naming only where the product offers a choice.
-             Every product that has a full-bleed print file has both. */
-          const styleName = styleLabelFor(item.artworkStyle, !!row?.fullBleed);
+          /* A style is worth naming only where there was a choice, and since
+             December 2026 there is none: Classic goes unnamed, and only a line
+             made full bleed before then still says so. */
+          const styleName = styleLabelFor(item.artworkStyle, false);
           const isFB = item.artworkStyle === FULL_BLEED;
           const orient = orientationFromAspect(isFB ? (row?.fbAspect ?? row?.aspect) : row?.aspect);
           if (!printFile && !item.personalisationId) {
@@ -514,7 +515,7 @@ async function fulfilOrder(session) {
             /* The same two rules the order line uses, so the email and the
                document cannot describe the same purchase differently. */
             const r = printBySlug[item.slug];
-            const sName = styleLabelFor(item.artworkStyle, !!r?.fullBleed);
+            const sName = styleLabelFor(item.artworkStyle, false);
             const o = orientationFromAspect(
               item.artworkStyle === FULL_BLEED ? (r?.fbAspect ?? r?.aspect) : r?.aspect);
             return `<tr>

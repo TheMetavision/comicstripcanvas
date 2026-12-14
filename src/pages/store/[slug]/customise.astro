@@ -4,8 +4,8 @@
  *
  * The builder, opened on a stock product's own artwork so the customer can put
  * their own wording on it. One page per product that has a studio scene to
- * reopen; which of the two styles is being customised comes off the query
- * string, because the page is static and serves both.
+ * reopen. Always the Classic design: covers are sold in one style, and a
+ * product's old full-bleed scene, if it has one, is never reopened.
  *
  * Everything else -- the fee, the artwork, the design's own numbers -- is
  * fetched by the builder from /api/customise-scene at mount. Deliberately not
@@ -24,10 +24,9 @@ export async function getStaticPaths() {
      nobody can reopen -- there is no scene behind a photograph somebody
      uploaded to Sanity years ago -- so it gets no page and no button. */
   const products = await sanityClient.fetch(`
-    *[_type == "product" && (defined(classicSceneId) || defined(fullBleed.sceneId))]{
+    *[_type == "product" && defined(classicSceneId)]{
       _id, title, "slug": slug.current, category, accentColor, customiseFee,
       classicSceneId,
-      "fullBleedSceneId": fullBleed.sceneId,
       "image": images[0]{ asset-> { url }, alt }
     }
   `);
@@ -44,11 +43,6 @@ const { product } = Astro.props;
 const fee = typeof product.customiseFee === 'number' && product.customiseFee > 0
   ? product.customiseFee
   : CUSTOMISE_FEE_DEFAULT;
-/* Which styles this product actually has a design for. The page is static and
-   serves both, so the query string decides which one is opened -- and a query
-   string is the easiest thing in the world to arrive with the wrong value in. */
-const hasClassic = !!product.classicSceneId;
-const hasFullBleed = !!product.fullBleedSceneId;
 const imageUrl = product.image?.asset?.url || '';
 /* The cheapest way to buy this design customised: the smallest poster plus the
    fee. Only the GA4 view_item below reads it; the builder prices the real line. */
@@ -95,26 +89,6 @@ const template = 'cover' as const;
 
       <ProductBuilder template={template} mode="customise" productId={product._id} />
 
-      {/* Before the builder asks for a design that is not there.
-
-          A link from the product page always names a style this product has,
-          but a typed, shared or bookmarked URL need not -- and asking for the
-          style with no scene is a guaranteed error state. If the other style
-          has one, this sends them there instead of to a dead end; if neither
-          does, it leaves the builder to say so. Inline so it runs before the
-          island's bundle rather than after it. */}
-      <script is:inline define:vars={{ hasClassic, hasFullBleed, slug: product.slug }}>
-        (() => {
-          const asked = new URLSearchParams(location.search).get('style') === 'fullbleed'
-            ? 'fullBleed' : 'classic';
-          const has = asked === 'fullBleed' ? hasFullBleed : hasClassic;
-          if (has) return;
-          const other = asked === 'fullBleed' ? hasClassic : hasFullBleed;
-          if (!other) return;
-          const to = `/store/${slug}/customise/${asked === 'fullBleed' ? '' : '?style=fullbleed'}`;
-          location.replace(to);
-        })();
-      </script>
     </div>
   </section>
 

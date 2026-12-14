@@ -93,6 +93,11 @@ export default async (req) => {
   if (!isProductId(base)) return json({ error: 'That product id is not well formed' }, 400);
   const style = readStyle(url.searchParams.get('style'));
   if (!style) return json({ error: 'Unknown style' }, 400);
+  /* Covers are Classic only from December 2026: the studio no longer opens a
+     product's full-bleed design (it stays in Sanity, untouched). */
+  if (style === FULL_BLEED) {
+    return json({ error: 'no-scene', message: 'Covers are Classic only now: a full-bleed design is not opened in the studio.' }, 404);
+  }
 
   const db = sanity();
   if (!db) return json({ error: 'No Sanity read token on this deploy' }, 503);

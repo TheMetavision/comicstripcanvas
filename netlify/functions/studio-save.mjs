@@ -212,11 +212,10 @@ export default async (req) => {
   if (!isStyle(style)) {
     return json({ error: `Unknown artwork style "${style}"` }, 400);
   }
-  if (!replacing && style !== CLASSIC) {
-    return json({
-      error: "A new product's first artwork is always the Classic style. " +
-        'Save it, then replace its artwork with Style set to Full bleed.',
-    }, 400);
+  /* Covers are sold in one style, Classic, from December 2026. A product's
+     existing fullBleed slot is left as it is, but nothing writes to it again. */
+  if (style !== CLASSIC) {
+    return json({ error: 'Covers are Classic only now: the full-bleed artwork slot can no longer be written.' }, 400);
   }
 
   const sceneSvg = (form.get('sceneSvg') || '').toString();
@@ -224,6 +223,9 @@ export default async (req) => {
   try { recipe = JSON.parse((form.get('recipe') || '').toString()); }
   catch { return json({ error: 'Recipe is not valid JSON' }, 400); }
   if (!recipe || !recipe.template) return json({ error: 'Recipe is missing its template' }, 400);
+  if (recipe.template === 'cover-fullbleed') {
+    return json({ error: 'Covers are Classic only now: a full-bleed cover cannot be saved as a product.' }, 400);
+  }
 
   const category = CATEGORY[recipe.template];
   // Only creating needs one. Replacing must not move a product between

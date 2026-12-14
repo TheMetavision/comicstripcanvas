@@ -91,6 +91,12 @@ export default async (req) => {
   const wantsArt = rest.length === 4 && rest[2] === 'art';
   const style = readStyle(wantsArt ? rest[1] : url.searchParams.get('style'));
   if (!style) return notFound(`unknown style on "${url.pathname}"`);
+  /* Covers are Classic only from December 2026: a product's full-bleed design
+     is never offered for customising. The artwork route still answers, for a
+     build customised from one before then that is still being printed. */
+  if (!wantsArt && style === FULL_BLEED) {
+    return json({ error: 'This design cannot be customised', productId, style }, 404);
+  }
 
   try {
     const product = await sanity.fetch(PRODUCT_QUERY, { id: productId });

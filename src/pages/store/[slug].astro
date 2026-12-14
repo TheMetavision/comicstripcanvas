@@ -4,7 +4,7 @@ import { sanityClient, urlFor } from '../../lib/sanity';
 import { sanityDims } from '../../lib/sanityImage';
 import { allProductSlugsQuery, productBySlugQuery } from '../../lib/queries';
 import { pickRelated } from '../../lib/related';
-import { PRICES, FORMAT_LABELS, SIZES, ARTWORK_STYLES } from '../../data/products';
+import { PRICES, FORMAT_LABELS, SIZES } from '../../data/products';
 import { sizeLabelFor, orientationFromAspect } from '../../../netlify/functions/_shared/sizes.mjs';
 /* The one place the customise fee is decided. Imported across the src/netlify
    line on purpose: this module is plain constants with no imports of its own,
@@ -64,39 +64,16 @@ const mainDisplayUrl = hasImages && product.images[0]?.asset
   : null;
 const mainDims = mainImageUrl ? sanityDims(product.images[0].asset?.url || mainImageUrl, 800) : {};
 
-/* A SECOND artwork style, when the product has one.
-
-   images[0] is the Classic style and always has been -- there is no classic
-   object on the document, because every product predates the idea. The second
-   style is an optional fullBleed slot, and a product without one shows no
-   choice at all: 292 of them have exactly one style and a selector offering a
-   choice of one is worse than no selector.
-
-   Classic stays the default everywhere it matters. It is what the page renders
-   first, what the Open Graph image and the Product schema describe, and what
-   the shopping feed lists -- the feed reads images[0] and knows nothing about
-   this. */
-/* Which styles can be reopened in the builder. A design drawn in the studio
-   has a scene behind it; a hand-curated product has a photograph somebody
-   uploaded years ago and nothing to reopen, so it is offered nothing. */
-const customisable = {
-  classic: !!product.classicSceneId,
-  fullBleed: !!product.fullBleed?.sceneId,
-};
-const canCustomise = !product.isPersonalised && (customisable.classic || customisable.fullBleed);
-/* WHICH style the link opens, decided here rather than left to the browser.
-
-   The button is offered when EITHER style has a scene, and the two are not
-   interchangeable: this product may have been drawn full bleed and never
-   classic. So the server-rendered href names a style that actually has a scene
-   -- classic when there is one, full bleed otherwise -- and a customer who
-   never touches the style buttons cannot be sent to a design that does not
-   exist. Before this it always opened classic, which for a full-bleed-only
-   product is a guaranteed blank builder. */
-const customiseStyle = customisable.classic ? 'classic' : (customisable.fullBleed ? 'fullBleed' : null);
-const customiseHref = customiseStyle
-  ? `/store/${product.slug}/customise/${customiseStyle === 'fullBleed' ? '?style=fullbleed' : ''}`
-  : null;
+/* Covers are sold in one style, Classic, from December 2026. images[0] is
+   that style, as it always was. A product may still carry a `fullBleed` slot in
+   Sanity from before (Bruce Lee, Bobby Moore, Walter White); nothing on this
+   page reads it, so it is never shown, offered or put in a basket. A cart line
+   with no artworkStyle means Classic to checkout, the webhook and print. */
+/* A design drawn in the studio has a scene behind it and can be reopened in
+   the builder; a hand-curated product has nothing to reopen and is offered
+   nothing. Only the Classic scene is ever reopened. */
+const canCustomise = !product.isPersonalised && !!product.classicSceneId;
+const customiseHref = canCustomise ? `/store/${product.slug}/customise/` : null;
 /* In pence on the document, because a £5 fee is honestly a whole number of
    them. Absent on almost everything, so the shared default is the ordinary
    answer -- and it is the same one checkout resolves to. */
@@ -104,31 +81,8 @@ const customiseFee = typeof product.customiseFee === 'number' && product.customi
   ? product.customiseFee
   : CUSTOMISE_FEE_DEFAULT;
 
-const fullBleedImage = product.fullBleed?.listingImage?.asset
-  ? urlFor(product.fullBleed.listingImage).width(800).url()
-  : null;
-const hasStyleChoice = !!fullBleedImage && !product.isPersonalised;
-/* What each style does to the photograph, on the buttons themselves.
-
-   Page-local rather than in ARTWORK_STYLES: that map is the two NAMES, which
-   the cart drawer and the functions share, and this is a sentence about the
-   artwork that only the product page has room for. The builder's own switcher
-   says the same thing in its own words for someone who is making one. */
-const STYLE_HINTS: Record<string, string> = {
-  classic: 'Cut-out figure on a comic burst background, framed by the masthead and captions',
-  fullBleed: 'Edge-to-edge artwork with the masthead and captions laid over it',
-};
-
-const styleImages = {
-  classic: { url: mainImageUrl, alt: product.images?.[0]?.alt || product.title },
-  fullBleed: {
-    url: fullBleedImage,
-    alt: product.fullBleed?.listingImage?.alt || `${product.title} — full bleed`,
-  },
-};
-
 // The three personalised products each open the builder on their own template.
-// Orientation and full-bleed variants are switches inside the builder itself.
+// Orientation is a switch inside the builder itself.
 const BUILDER_TEMPLATE: Record<string, 'strip' | 'cover' | 'icon-portrait'> = {
   'personalised-strips': 'strip',
   'personalised-book-covers': 'cover',
@@ -382,26 +336,6 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
              purchase block here would let one be bought with no layout and no fee. */}
           {!product.isPersonalised && (
             <Fragment>
-            {hasStyleChoice && (
-              <div class="mb-6">
-                <h3 class="font-russo text-off-white text-sm uppercase tracking-wide mb-3">Style</h3>
-                <div class="grid grid-cols-2 gap-2">
-                  {(Object.entries(ARTWORK_STYLES) as [string, string][]).map(([key, label]) => (
-                    <button
-                      class="style-btn border-4 border-black bg-panel-dark py-3 px-2 text-center font-source text-xs text-gray-300 hover:border-comic-yellow hover:text-off-white transition-all"
-                      data-style={key}
-                      title={STYLE_HINTS[key]}
-                      aria-description={STYLE_HINTS[key]}
-                      style="box-shadow: 2px 2px 0 #000;">
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <p class="font-source text-gray-400 text-xs mt-2">
-                  Available in two styles &mdash; pick the one that suits your wall.
-                </p>
-              </div>
-            )}
 
             <!-- Format Selector -->
             <div class="mb-6">
@@ -452,8 +386,6 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
               <a
                 id="customise-link"
                 href={customiseHref}
-                data-classic={customisable.classic ? '1' : ''}
-                data-full-bleed={customisable.fullBleed ? '1' : ''}
                 class="btn-secondary w-full text-lg text-center block mb-4"
               >
                 ✏️ CUSTOMISE THIS DESIGN (+£{(customiseFee / 100).toFixed(2)})
@@ -543,7 +475,6 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
     data-product-accent={product.accentColor || '#EC008C'}
     data-product-image={mainImageUrl || ''}
     data-orientation={orientation}
-    data-style-images={hasStyleChoice ? JSON.stringify(styleImages) : ''}
     data-personalised={product.isPersonalised ? 'true' : undefined}
     data-from-price={product.isPersonalised && personalisedFrom !== undefined ? personalisedFrom.toFixed(2) : undefined}
   ></div>
@@ -564,7 +495,6 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
 
     const formatBtns = document.querySelectorAll('.format-btn');
     const sizeBtns = document.querySelectorAll('.size-btn');
-    const styleBtns = document.querySelectorAll('.style-btn');
 
     /* THE SELECTED VARIANT, decided once and read by everything: the button
        highlight, the price, view_item and the basket line.
@@ -585,15 +515,6 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
     let selectedSize = pick(sizeBtns, 'size', query.get('size')) || 'small';
     let quantity = 1;
 
-    /* Which artwork style is showing. Empty when the product has only one, and
-       that emptiness is carried all the way to the cart line: a line with no
-       style is a product with no choice, which is what every existing line and
-       every existing order means. */
-    const styleImages = (() => {
-      try { return JSON.parse(dataEl?.dataset.styleImages || 'null'); }
-      catch (e) { return null; }
-    })();
-    let selectedStyle = styleImages ? 'classic' : '';
 
     const priceEl = document.getElementById('current-price');
     const qtyDisplay = document.getElementById('qty-display');
@@ -620,7 +541,6 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
     function render() {
       highlight(formatBtns, 'format', selectedFormat);
       highlight(sizeBtns, 'size', selectedSize);
-      if (selectedStyle) highlight(styleBtns, 'style', selectedStyle);
       if (priceEl && formatBtns.length && sizeBtns.length) {
         priceEl.textContent = `£${(unitPriceOf() * quantity).toFixed(2)}`;
       }
@@ -640,26 +560,6 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
       });
     });
 
-    /* Switching styles swaps the MAIN image and nothing else. The thumbnails
-       below it are the gallery -- lifestyle mockups, detail shots, whatever
-       somebody curated -- and they belong to the product rather than to either
-       style, so they stay exactly where they are. The price does not move
-       either: the two styles cost the same. */
-    styleBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        const key = (btn as HTMLElement).dataset.style || 'classic';
-        const shot = styleImages?.[key];
-        if (!shot?.url) return;
-        selectedStyle = key;
-        render();
-        syncCustomiseLink();
-        const mainImg = document.querySelector('#main-product-img') as HTMLImageElement;
-        if (mainImg) { mainImg.src = shot.url; mainImg.alt = shot.alt || ''; }
-        document.querySelectorAll('.thumb-btn').forEach(b =>
-          b.classList.replace('border-comic-yellow', 'border-gray-700'));
-      });
-    });
-
     document.getElementById('qty-dec')?.addEventListener('click', () => {
       if (quantity > 1) {
         quantity--;
@@ -674,38 +574,6 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
       render();
     });
 
-    /* The Customise link follows the style being shown: the two styles are two
-       different designs, and only one of them may have a scene to reopen. */
-    const customiseLink = document.getElementById('customise-link') as HTMLAnchorElement | null;
-    const customiseNote = document.getElementById('customise-note') as HTMLElement | null;
-    /* The two styles are two different designs and only one of them may have a
-       scene, so the link follows the style being shown -- and is HIDDEN rather
-       than repointed when the shown style has none. Sending somebody to the
-       other style's design because this one cannot be customised would open a
-       picture they were not looking at.
-
-       Hidden with an inline display, not the hidden attribute: this element
-       carries Tailwind's `block`, and `[hidden]` and `.block` have the same
-       specificity, so which wins is decided by the order Tailwind happens to
-       emit them in. (It is .hidden at byte 13265 against .block at 13067 in
-       today's build, but that is a fact about a build, not a rule.) An inline
-       style beats both, whatever the stylesheet does next. The attribute is set
-       as well, for anything reading the page rather than painting it. */
-    function syncCustomiseLink() {
-      if (!customiseLink) return;
-      const style = selectedStyle || 'classic';
-      const has = style === 'fullBleed'
-        ? !!customiseLink.dataset.fullBleed
-        : !!customiseLink.dataset.classic;
-      customiseLink.hidden = !has;
-      customiseLink.style.display = has ? '' : 'none';
-      if (customiseNote) customiseNote.style.display = has ? '' : 'none';
-      if (!has) return;
-      const base = customiseLink.getAttribute('href')?.split('?')[0] || '';
-      customiseLink.href = style === 'fullBleed' ? `${base}?style=fullbleed` : base;
-    }
-    syncCustomiseLink();
-
     render();
 
     /* GA4 view_item (a no-op unless the visitor accepted analytics). A stock
@@ -718,7 +586,7 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
         ? Number(dataEl?.dataset.fromPrice)
         : unitPriceOf();
       if (!Number.isFinite(price) || price <= 0) return;
-      const variant = personalised ? '' : [selectedFormat, selectedSize, selectedStyle].filter(Boolean).join(' / ');
+      const variant = personalised ? '' : [selectedFormat, selectedSize].join(' / ');
       track('view_item', {
         currency: 'GBP',
         value: price,
@@ -745,12 +613,10 @@ const productFaqs = product.isPersonalised ? [] : await faqsFor('product', { tit
         quantity,
         unitPrice,
         accentColor: productAccent,
-        // The basket shows the style that was chosen, not the product's default.
-        imageUrl: (selectedStyle && styleImages?.[selectedStyle]?.url) || productImage,
+        imageUrl: productImage,
         /* Carried so the basket names the size the way this product is shaped.
            The drawer has no product to look it up from -- it only has the line. */
         orientation: productOrientation as any,
-        ...(selectedStyle ? { artworkStyle: selectedStyle as any } : {}),
       });
     });
 

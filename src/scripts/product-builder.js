@@ -35,6 +35,7 @@ import {
 import {
   boxTransform, grownInner, dragBoxes, planRecentre, applyRecentre, canLinkBoxes,
   sceneLinkFlag, linkFromScene, fieldMovesWithBox, applyFieldMovesWithBox,
+  clampShift, boxesOutside,
 } from './box-link.js';
 /* Manual line breaks, kept out here for the same reason box-link is: they are
    rules about strings, and a rule about strings should be testable without
@@ -62,7 +63,7 @@ import { builderSizes, resumeSize } from '../../netlify/functions/_shared/sizes.
 import {
   FIT, wrapInchesFor, geom as sharedGeom,
   CLIP_EDGES, CLIP_TO_FACE, CLIP_TO_WRAP, clipAll, normaliseCutoutClip,
-  cutoutClipRect, faceBox,
+  cutoutClipRect, faceBox, iconSafeRect,
 } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { customiseCutout } from './customise-variant.js';
 import { hiddenControls } from './builder-locks.js';
@@ -111,13 +112,10 @@ const TEMPLATE_WORD = {
    TEMPLATES[k].name: the internal names are what reach recipes, the basket and
    Stripe (through TEMPLATE_WORD above), and this wording is free to change
    without touching any saved order. */
-const SWITCH_LABEL = { cover: 'Classic cover', 'cover-fullbleed': 'Full bleed' };
-const SWITCH_HINT = {
-  cover: 'We cut your subject out of the photo and set them against a comic burst '
-    + 'background, framed by the masthead and captions. Best for one or two people.',
-  'cover-fullbleed': 'Your whole photo becomes the cover, edge to edge, with the masthead '
-    + 'and captions laid over it. Best for group shots, scenes and landscapes.',
-};
+const SWITCH_LABEL = { cover: 'Classic cover' };
+/* Hover text for a switch button. None today: the cover has one style, and the
+   icon's two (portrait, landscape) say what they are. */
+const SWITCH_HINT = {};
 
 /* Furniture the customer must not retype: the publisher stamp is our mark, not
    theirs. Studio still gets every field. The barcode is not listed because it is
@@ -158,14 +156,11 @@ function moderationFailures(fields) {
   }).map(({ id }) => id);
 }
 
-/* The two artwork styles a stock product can be sold in, for the studio's
-   Replace panel. The labels match SWITCH_LABEL above on purpose -- the operator
-   is choosing the same two things there and here -- but these are the SLOT
-   names the server knows, and they are mirrored in
-   netlify/functions/_shared/artwork-styles.mjs. */
-const ARTWORK_STYLE_LABEL = { classic: 'Classic cover', fullBleed: 'Full bleed' };
-/* Which slot a template writes to unless the operator says otherwise. */
-const styleForTemplate = (k) => (k === 'cover-fullbleed' ? 'fullBleed' : 'classic');
+/* The artwork slot the studio writes to. Covers are sold in one style, Classic,
+   from December 2026: the studio no longer offers the full-bleed slot, and
+   nothing it opens or replaces is ever full bleed. (The slot names are
+   netlify/functions/_shared/artwork-styles.mjs's.) */
+const ARTWORK_STYLE_LABEL = { classic: 'Classic cover' };
 
 /** Assets, previously base64 blobs in the prototype's `A` object. */
 const ASSET = {
@@ -189,10 +184,15 @@ const CLASSIC_LAYOUT = 'classic-2';
    boxes, the fitted caption, the barcode), its picture running to the edges. */
 const FULLBLEED_LAYOUT = 'fullbleed-2';
 
-/** Which templates each mounted product may switch between. */
+/** Which templates each mounted product may switch between.
+
+   The full-bleed cover is no longer one of them (December 2026). Its template
+   stays in TEMPLATES only so a scene drawn on it before -- an order still being
+   printed, a build still awaiting approval -- can be opened and rendered; nothing
+   offers it, so nothing new is ever drawn on it. */
 const VARIANTS = {
   strip: ['strip'],
-  cover: ['cover', 'cover-fullbleed'],
+  cover: ['cover'],
   'icon-portrait': ['icon-portrait', 'icon-landscape'],
 };
 
@@ -225,6 +225,8 @@ export function initProductBuilder() {
   const ADMIN_OF = ADMIN ? (root.dataset.buildId || '') : '';
   const MODE = ['studio', 'customise'].includes(root.dataset.mode) ? root.dataset.mode : 'customer';
   const CUSTOMISE = MODE === 'customise';
+  /* A customer building or customising (not the studio, not the admin editor). */
+  const SHOPPER = (MODE === 'customer' && !ADMIN) || CUSTOMISE;
   /* Controls this mode does not offer at all; see builder-locks.js. */
   const HIDDEN = hiddenControls(MODE);
   /* Which product's design, and in which of its two styles. Only set in
@@ -233,14 +235,9 @@ export function initProductBuilder() {
   /* What the admin editor loaded, the revision it loaded at, and anything that
      went wrong doing so. adminScene is read the way customiseScene is. */
   let adminScene = null, adminRev = null, adminError = null;
-  /* The style comes off the link the customer followed. The page is static and
-     serves both styles, so the query string is where the choice lives; the data
-     attribute is here for anything that mounts the island directly. */
-  const CUSTOMISE_STYLE = (() => {
-    const asked = root.dataset.style
-      || new URLSearchParams(location.search).get('style') || '';
-    return String(asked).toLowerCase() === 'fullbleed' ? 'fullbleed' : 'classic';
-  })();
+  /* Always the Classic design. An old ?style=fullbleed link opens Classic too:
+     a product's full-bleed design is never offered for customising. */
+  const CUSTOMISE_STYLE = 'classic';
 
   /** A text field the customer may not edit or drag. Studio is unrestricted. */
   const locked = (f) => MODE !== 'studio' && LOCKED_FOR_CUSTOMER.has(f.id);
@@ -525,19 +522,14 @@ export function initProductBuilder() {
      artwork. Offering the switch would offer to throw their wording at a
      picture they did not choose. */
   if (CUSTOMISE) sw.hidden = true;
-  (CUSTOMISE ? [] : VARIANTS[INITIAL]).forEach((k) => {
+  /* Nor when there is nothing to switch between: the cover has one style. */
+  if (VARIANTS[INITIAL].length < 2) sw.hidden = true;
+  (CUSTOMISE || VARIANTS[INITIAL].length < 2 ? [] : VARIANTS[INITIAL]).forEach((k) => {
     const b = document.createElement('button');
     b.textContent = SWITCH_LABEL[k] || TEMPLATES[k].name; b.dataset.k = k; b.className = 'b-btn';
     if (SWITCH_HINT[k]) { b.title = SWITCH_HINT[k]; b.setAttribute('aria-description', SWITCH_HINT[k]); }
     b.addEventListener('click', () => load(k)); sw.appendChild(b);
   });
-  /* Only the cover offers a choice that needs explaining; the icon's two
-     variants are portrait and landscape, which say what they are. */
-  const swHint = $('switchHint');
-  /* Customise mode has no style switcher (above), so the hint about choosing
-     between the styles has nothing to explain there. */
-  if (swHint) swHint.hidden = HIDDEN.styleHint
-    || !(VARIANTS[INITIAL].length > 1 && VARIANTS[INITIAL].every((k) => SWITCH_HINT[k]));
   /* Customise mode: the publisher stamp is the product's, and there is no
      customer photo to take colours from. Hidden, not just disabled -- a control
      that can never do anything is noise. The save path enforces the stamp
@@ -564,8 +556,6 @@ export function initProductBuilder() {
     syncBadgeSize();
     bg = T.bg && T.bg.type === 'colour' ? T.bg.value : null;
     [...sw.children].forEach((b) => b.setAttribute('aria-pressed', b.dataset.k === key));
-    replaceStyle = styleForTemplate(key);
-    syncReplaceStyle();
     const ac = ACCENT[key] || '#EC008C';
     root.style.setProperty('--b-accent', ac);
     root.style.setProperty('--b-on-accent', onDark(ac));
@@ -795,7 +785,20 @@ export function initProductBuilder() {
     applyView();
   }
   function drawGuides() {
-    ['trimGuide', 'trimUnder'].forEach((k) => { if (nodes[k]) { nodes[k].remove(); nodes[k] = null; } });
+    ['trimGuide', 'trimUnder', 'boxSafeGuide'].forEach((k) => { if (nodes[k]) { nodes[k].remove(); nodes[k] = null; } });
+    /* While things can be moved, an icon shows where its boxes have to stay:
+       the face less ICON_SAFE_MM. A guide, so exportSVG strips it. */
+    const safe = moveMode && iconSafe();
+    if (safe) {
+      const c = T.canvas;
+      const g = mk('rect', {
+        x: safe.left, y: safe.top, width: safe.right - safe.left, height: safe.bottom - safe.top,
+        'data-role': 'guide', fill: 'none', stroke: '#FFF200', 'pointer-events': 'none',
+        'stroke-width': Math.max(4, c.width / 300) / view.zoom,
+        'stroke-dasharray': `${c.width / 60 / view.zoom} ${c.width / 90 / view.zoom}`,
+      });
+      svg.appendChild(g); nodes.boxSafeGuide = g;
+    }
     if (!T.size || !wrapIn()) return;
     // the face is the artwork plus its padding; everything beyond that wraps
     const { c, padX, padY } = geom();
@@ -1085,7 +1088,11 @@ export function initProductBuilder() {
            start level, and copying one's offset onto the other would snap them
            together the instant a linked drag began. A shared delta preserves
            whatever gap the design already has, exactly. */
-        const sx = nx - b.dx, sy = ny - b.dy;
+        let sx = nx - b.dx, sy = ny - b.dy;
+        /* An icon's boxes stop ICON_SAFE_MM inside the front face: never into
+           the wrap. The boxes that move together stop together. */
+        const safe = iconSafe();
+        if (safe) ({ sx, sy } = clampShift(boxesLinked ? T.boxes : [b], sx, sy, safe));
         /* A box somebody has moved stays where they put it: the automatic
            placement leaves it alone from now on. */
         if (sx || sy) b.auto = false;
@@ -1289,8 +1296,14 @@ export function initProductBuilder() {
 
   /* ---------- how tall a box has to be for the breaks in it ---------- */
 
-  /** The highest a box's top may climb: the artwork's safe margin. */
-  const safeTop = () => (T.canvas ? T.canvas.height : 0) * BOX_SAFE_FRACTION;
+  /** The highest a box's top may climb: the artwork's safe margin, and on an
+      icon never above the face's own (iconSafe). */
+  const safeTop = () => Math.max((T.canvas ? T.canvas.height : 0) * BOX_SAFE_FRACTION,
+    iconSafe() ? iconSafe().top : 0);
+  /** Where an icon's caption boxes may go (print-geometry iconSafeRect); null off the icons. */
+  function iconSafe() {
+    return T && T.canvas && /^icon-/.test(TK || '') ? iconSafeRect(T.canvas) : null;
+  }
 
   /**
    * Set b.grow for one box from the breaks in the fields that live in it.
@@ -1560,6 +1573,7 @@ export function initProductBuilder() {
       nodes[p.id].hit.style.pointerEvents = (moveMode || CUSTOMISE) ? 'none' : '';
     });
     drawHandles();   // the photo box would otherwise sit over the text being moved
+    drawGuides();    // and an icon shows where its boxes have to stay
   });
 
   /* ---------- the Classic cover's pieces ---------- */
@@ -4613,7 +4627,10 @@ export function initProductBuilder() {
          photo, because the operator is describing the file they just dropped
          and needs to be able to correct us. */
       const have = MODE === 'studio' ? !s.demo : !!s.cutoutUrl;
-      vRow.hidden = !(cutoutTemplate() && have && !s.demo);
+      /* Never for a customer (December 2026): the Classic cover is the cutout.
+         Only the automatic fallback shows the full picture, when the cutout
+         fails -- the customer is not offered it as a choice. */
+      vRow.hidden = SHOPPER || !(cutoutTemplate() && have && !s.demo);
       if (have) {
         const v = variantOf(s);
         $('variantCutout').setAttribute('aria-pressed', String(v === 'cutout'));
@@ -4987,8 +5004,9 @@ export function initProductBuilder() {
   $('zoom').addEventListener('input', (e) => { const s = state.get(selected); if (!s) return; s.zoom = +e.target.value; layout(selected); syncPanel(); });
   $('reset').addEventListener('click', () => { const s = state.get(selected); s.ox = s.oy = 0; s.zoom = 1; layout(selected); syncPanel(); });
   $('replace').addEventListener('click', () => ask(selected));
-  on('variantCutout', 'click', () => showVariant(selected, 'cutout'));
-  on('variantStyled', 'click', () => showVariant(selected, 'styled'));
+  /* The studio's and the admin editor's choice only: a customer has no toggle. */
+  on('variantCutout', 'click', () => { if (!SHOPPER) showVariant(selected, 'cutout'); });
+  on('variantStyled', 'click', () => { if (!SHOPPER) showVariant(selected, 'styled'); });
   on('clipAllFace', 'click', () => setCutoutClip(clipAll(CLIP_TO_FACE)));
   on('clipAllWrap', 'click', () => setCutoutClip(clipAll(CLIP_TO_WRAP)));
   document.querySelectorAll('.clip-edge').forEach((b) => {
@@ -5237,19 +5255,6 @@ export function initProductBuilder() {
         // Typed searches, not a request per keystroke.
         searchTimer = setTimeout(() => replaceSearch(term), 250);
       });
-      const styleRow = $('replaceStyle');
-      if (styleRow) {
-        styleRow.addEventListener('click', (e) => {
-          const b = e.target.closest('button[data-style]');
-          if (!b) return;
-          replaceStyle = b.dataset.style === 'fullBleed' ? 'fullBleed' : 'classic';
-          syncReplaceStyle();
-          /* The comparison is about one slot, so changing the slot redraws it:
-             the "Now" pane has to show what is actually about to be replaced. */
-          if (replaceTarget) showComparison(replaceTarget);
-        });
-        syncReplaceStyle();
-      }
       $('replaceConfirm').addEventListener('click', replaceArtwork);
       $('replaceCancel').addEventListener('click', () => { $('replaceBox').hidden = true; replaceReset(); });
     }
@@ -6053,8 +6058,7 @@ export function initProductBuilder() {
       const cartFormat = CART_FORMAT[fmt] || 'poster';
       const cartSize = CART_SIZE[sizeIdx] || 'large';
       const feePence = Number.isFinite(customiseScene?.customiseFee) ? customiseScene.customiseFee : 0;
-      const styleWord = CUSTOMISE_STYLE === 'fullbleed' ? 'Full bleed' : 'Classic cover';
-      const description = [styleWord, T.size ? T.size.label : '', FORMAT_WORD[fmt] || fmt, 'your wording']
+      const description = ['Classic cover', T.size ? T.size.label : '', FORMAT_WORD[fmt] || fmt, 'your wording']
         .filter(Boolean).join(' · ');
 
       const pd = document.getElementById('product-data');
@@ -6076,7 +6080,7 @@ export function initProductBuilder() {
            the webhook, the render, the proof -- already knows what to do with
            one. What it is a build OF is on the document. */
         personalisationId: data.id,
-        artworkStyle: CUSTOMISE_STYLE === 'fullbleed' ? 'fullBleed' : 'classic',
+        artworkStyle: 'classic',
         description,
       });
       btn.textContent = 'Added to basket';
@@ -6104,26 +6108,8 @@ export function initProductBuilder() {
      titles in a catalogue this size are not distinctive enough to trust. */
   let replaceTarget = null;
   let replaceBusy = false;
-  /* Which slot the next replace writes to. Re-defaulted whenever the template
-     changes, because switching to the full-bleed cover is the clearest possible
-     statement of intent -- and still overridable afterwards. */
-  let replaceStyle = styleForTemplate(INITIAL);
-
-  /** Paint the Style buttons and say what the chosen one will do. */
-  function syncReplaceStyle() {
-    const row = $('replaceStyle');
-    if (!row) return;
-    [...row.querySelectorAll('button[data-style]')].forEach((b) => {
-      b.setAttribute('aria-pressed', String(b.dataset.style === replaceStyle));
-    });
-    const hint = $('replaceStyleHint');
-    if (hint) {
-      hint.textContent = replaceStyle === 'fullBleed'
-        ? 'Writes the full-bleed version. The product image, the gallery and the '
-          + 'classic print file are left exactly as they are.'
-        : 'Replaces the product image and the print file — the way this has always worked.';
-    }
-  }
+  /* The slot the next replace writes to: always Classic (see ARTWORK_STYLE_LABEL). */
+  const replaceStyle = 'classic';
 
   function replaceReset() {
     replaceTarget = null;
@@ -6250,10 +6236,8 @@ export function initProductBuilder() {
   async function showComparison(p) {
     const cur = $('replaceCurrent'), next = $('replaceNext'), box = $('replaceCompare');
     if (!cur || !next || !box) return;
-    /* "Now" means the slot being written, not the product's front image. On a
-       full-bleed replace the classic picture is not what is about to change,
-       and showing it would be the panel lying about what the button does. */
-    const nowUrl = replaceStyle === 'fullBleed' ? (p.fullBleedImage || '') : (p.image || '');
+    /* "Now" is the product's Classic image, the one about to be replaced. */
+    const nowUrl = p.image || '';
     cur.src = nowUrl;
     cur.style.visibility = nowUrl ? 'visible' : 'hidden';
     const cap = $('replaceCurrentCap');
@@ -6305,22 +6289,13 @@ export function initProductBuilder() {
          images at all also has no listing entry, and telling somebody their
          current product image is about to be replaced when the "Now" pane is
          empty is worse than saying nothing.
-
-         And only for a classic replace: a full-bleed save writes its own slot
-         and never touches images[], so there is nothing to take over. What is
-         worth saying there is whether this product has a full-bleed version at
-         all, because creating the first one is what puts a Style selector on
-         the product page. */
-      const displaces = replaceStyle === 'classic' && p.hasListing === false && !!p.image;
-      const firstFullBleed = replaceStyle === 'fullBleed' && !p.hasFullBleed;
+      */
+      const displaces = p.hasListing === false && !!p.image;
       takeover.textContent = displaces
         ? 'This will replace the current product image (the other gallery images stay). '
           + "You'll review the draft before publishing."
-        : firstFullBleed
-          ? 'This product has no full-bleed version yet. Saving one adds a Style choice '
-            + 'to its product page, at the same price.'
-          : '';
-      takeover.hidden = !(displaces || firstFullBleed);
+        : '';
+      takeover.hidden = !displaces;
     }
     $('replaceWarn').textContent = p.draft
       ? 'This product is a draft. The change is written straight to it.'
@@ -6409,16 +6384,10 @@ export function initProductBuilder() {
    * The stored file is uploaded again through putChunks (the slot shows the
    * progress) unless studio-open says studio-save would still take its key.
    */
-  let openTarget = null, openStyle = 'classic', openBusy = false;
+  let openTarget = null, openBusy = false;
+  /* Only ever the Classic design: a product's old full-bleed design is not opened. */
+  const openStyle = 'classic';
   const familyOf = (key) => Object.keys(VARIANTS).find((f) => VARIANTS[f].includes(key)) || null;
-
-  function syncOpenStyle() {
-    const row = $('openStyle');
-    if (!row) return;
-    [...row.querySelectorAll('button[data-style]')].forEach((b) => {
-      b.setAttribute('aria-pressed', String(b.dataset.style === openStyle));
-    });
-  }
 
   function openSay(text, bad, link) {
     const hint = $('openHint');
@@ -6553,9 +6522,7 @@ export function initProductBuilder() {
       layoutAllText();
       await uploadsSettled();
 
-      /* Replace artwork, aimed at the same product and style. */
-      replaceStyle = data.style === 'fullBleed' ? 'fullBleed' : 'classic';
-      syncReplaceStyle();
+      /* Replace artwork, aimed at the same product (always its Classic design). */
       replaceTarget = data.product;
       const box = $('replaceBox'); if (box) box.hidden = false;
       await showComparison(data.product);
@@ -6594,19 +6561,10 @@ export function initProductBuilder() {
         },
       }), 250);
     });
-    $('openStyle').addEventListener('click', (e) => {
-      const b = e.target.closest('button[data-style]');
-      if (!b) return;
-      openStyle = b.dataset.style === 'fullBleed' ? 'fullBleed' : 'classic';
-      syncOpenStyle();
-    });
     on('openConfirm', 'click', () => openDesign(openTarget, openStyle));
-    syncOpenStyle();
-    /* A link from another family's studio, or from anywhere: ?open=<id>&style=. */
+    /* A link from another family's studio, or from anywhere: ?open=<id>. */
     const qs = new URLSearchParams(location.search);
     if (qs.get('open')) {
-      openStyle = /full/i.test(qs.get('style') || '') ? 'fullBleed' : 'classic';
-      syncOpenStyle();
       setTimeout(() => openDesign({ _id: qs.get('open') }, openStyle), 0);
     }
   }
@@ -7372,6 +7330,11 @@ export function initProductBuilder() {
       /** Switch template by pressing the switch's own button. */
       template(key) {
         const b = [...sw.children].find((x) => x.dataset.k === key);
+        /* A family with one template (the cover, December 2026) has no switch. */
+        if (!b && VARIANTS[INITIAL].length === 1 && VARIANTS[INITIAL][0] === key) {
+          if (TK !== key) load(key);
+          return TK;
+        }
         if (!b) {
           throw new Error(`Template "${key}" is not offered on this page `
             + `(it offers ${[...sw.children].map((x) => x.dataset.k).join(', ')})`);
@@ -7682,6 +7645,13 @@ export function initProductBuilder() {
             id: b.id, rect: rectOf(outlineEl(nodes['b-' + b.id].g, 0)), offset: { x: b.dx, y: b.dy }, fill: b.fillColour,
           })),
           text: T.text.map((f) => ({ id: f.id, base: f.fontSize, resolved: f.resolved, lines: f.lines })),
+          /* Where the boxes may go (print-geometry iconSafeRect), and any box
+             that reaches past it, measured on the outline as drawn. */
+          safe: iconSafe(),
+          outside: iconSafe() ? (T.boxes || []).flatMap((b) => {
+            const r = rectOf(outlineEl(nodes['b-' + b.id].g, 0)), s = iconSafe();
+            return boxesOutside([{ id: b.id, x: r.x, y: r.y, width: r.w, height: r.h }], s);
+          }) : [],
         };
       },
 

@@ -6,8 +6,11 @@ import ProductNoResults from '../../components/ProductNoResults.astro';
 import { sanityClient } from '../../lib/sanity';
 import { allProductsQuery } from '../../lib/queries';
 import { PRICES } from '../../data/products';
+import { withCoversInTitleOrder } from '../../lib/cover-order';
 
-const products = await sanityClient.fetch(allProductsQuery);
+/* Every other product where its sortOrder puts it; the covers A to Z within
+   the places covers hold, so filtering to Covers reads alphabetically. */
+const products = withCoversInTitleOrder(await sanityClient.fetch(allProductsQuery) || []);
 if (!products?.length) throw new Error('[store] Sanity returned no products'); // fail the build, not ship an empty listing
 
 const categories = [

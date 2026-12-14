@@ -1124,30 +1124,19 @@ if (buildOk) {
       ok(capEls.length === 2 && capEls.every((e) => /fill: rgb\(255, 255, 255\)|fill: #FFFFFF|fill:#FFFFFF/i.test(e) && /stroke: rgb\(0, 0, 0\)|stroke: #000000/i.test(e)),
         'both caption lines white with a black key line', capEls.map((e) => (e.match(/style="([^"]*)"/) || [])[1]).join(' | '));
 
-      /* ───── 9d. the full-bleed cover on the same furniture ───── */
+      /* ───── 9d. no full-bleed cover (December 2026: covers are Classic only) ───── */
       const fbp = await openStudio(browser, server.origin);
-      const fb = await fbp.page.evaluate(async ({ u, face, fields }) => {
+      const fb = await fbp.page.evaluate(() => {
         const H = window.__cscStudio;
-        H.template('cover-fullbleed');
-        const blob = await (await fetch(u)).blob();
-        await H.placeFile('art', new File([blob], 'fixture-picture.png', { type: 'image/png' }));
-        H.setText(fields);
-        await document.fonts.ready;
-        const fit = H.fitSubject('art', { faces: [face] });
-        return { fit, layout: H.coverLayout(), scene: H.exportDesign() };
-      }, { u: server.offer(art), face: FACE, fields });
+        let refused = null;
+        try { H.template('cover-fullbleed'); } catch (e) { refused = e.message; }
+        return { refused, cover: H.template('cover'), switches: document.querySelectorAll('#switch button').length,
+          switchHidden: document.getElementById('switch')?.hidden };
+      });
       await fbp.context.close();
-      const fsvg = fb.scene.svg, fi = fb.fit.image;
-      ok(/data-role="masthead-bar"/.test(fsvg) && /data-role="panel-extension"/.test(fsvg) && !/\{\{OVERLAY\}\}/.test(fsvg) && !/\{\{LOGO\}\}/.test(fsvg)
-        && ['panel', 'stamp', 'logo-stamp', 'badge', 'barcode-label'].every((n) => fsvg.includes(`{{PART:${n}}}`)),
-      'full bleed: the split masthead, the panel extension, the stamp with the CSC logo, the badge and the barcode; no overlay');
-      ok(/font-family="Bangers"/.test(fsvg) && fsvg.includes('>\u2013 Del Boy \u2013<') && /<tspan[^>]*>SEP<\/tspan>/.test(fsvg), 'KA-POW! in Bangers, the caption treatment and the date boxes');
-      ok(fi.x <= 0.5 && fi.y <= 0.5 && fi.x + fi.w >= 4199.5 && fi.y + fi.h >= 5799.5, 'the picture covers the canvas', JSON.stringify(fi));
-      const ff = fb.layout.furniture, frs = ['badge', 'caption', 'barcode'].map((id) => ({ id, ...ff[id] }));
-      ok(frs.every((r) => r.x >= SAFE.left - 1 && r.x + r.w <= SAFE.right + 1 && r.y + r.h <= SAFE.bottom + 1), 'its furniture inside the margins');
-      ok(fb.scene.recipe.layout === 'fullbleed-2' && Array.isArray(fb.fit.colours) && fb.fit.colours.length === 2, 'the recipe records the layout; the caption boxes took two colours from the picture', JSON.stringify(fb.fit.colours));
-      ok(['picture', 'palette'].includes(fb.fit.colourSource) && fb.fit.colours.every((c) => /^#[0-9a-f]{6}$/i.test(c)),
-        'the full bleed says where its caption colours came from (the picture\'s vivid pair, or the palette)', fb.fit.colourSource);
+      ok(/not offered/.test(fb.refused || ''), 'the studio no longer offers the full-bleed cover', fb.refused);
+      ok(fb.cover === 'cover' && fb.switches === 0 && fb.switchHidden === true, 'the cover family is Classic alone: no style switch at all',
+        JSON.stringify(fb));
       /* The scene as the press gets it, at the smallest poster (12 in tall at
          300 dpi), and the barcode scanned off the pixels. */
       const png = await renderPreview({ svg: classic.codedScene.svg, recipe: classic.codedScene.recipe, origin: server.origin,
@@ -1498,6 +1487,9 @@ if (buildOk) {
           ok(shows.every(Boolean),
             'the attribution box shows "– Someone –", portrait and landscape, as the cover\'s name line does');
         }
+        ok(['icon-under', 'icon-clear', 'icon-land'].every((s) => { const sf = icons.rows.find((r) => r.slug === s)?.boxes?.safe; return sf && sf.mm === 5 && sf.ok === true && !sf.outside.length; }),
+          'every icon records its boxes inside the 5 mm safe margin of the face (never toward the wrap), the moved ones included',
+          ['icon-under', 'icon-clear', 'icon-land'].map((s) => JSON.stringify(icons.rows.find((r) => r.slug === s)?.boxes?.safe)).join(' '));
         ok(icons.rows.every((r) => r.result !== 'failed'), 'no failures', icons.rows.map((r) => `${r.slug}:${r.result}`).join(' '));
         const bad = await main(['--kind', 'posters', '--csv', icsv], { log: quiet, fetchImpl, findFace: faceFor });
         ok(bad.exitCode === 2, 'an unknown --kind is refused before anything runs');

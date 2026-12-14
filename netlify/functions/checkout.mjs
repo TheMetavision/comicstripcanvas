@@ -171,6 +171,16 @@ export default async (req, context) => {
          nothing, and saying nothing has to keep meaning the style the product
          has always been sold in. */
       item.artworkStyle = isStyle(item.artworkStyle) ? item.artworkStyle : CLASSIC;
+      /* Covers are sold in one style, Classic, from December 2026: a stock line
+         can no longer be full bleed, even on a product that still has the slot.
+         Only a basket filled before then can ask; it is told how to put it right.
+         (A build made before then carries its own style and is read below.) */
+      if (item.artworkStyle === FULL_BLEED && !item.personalisationId) {
+        console.warn(`checkout: refused a full-bleed line for "${item.slug}" — covers are Classic only`);
+        return new Response(JSON.stringify({
+          error: 'The full-bleed style is no longer available. Please remove it from your basket and add the Classic cover instead.',
+        }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
       if (item.artworkStyle === FULL_BLEED && !hasFullBleed[item.slug]) {
         console.warn(`checkout: refused a full-bleed line for "${item.slug}", which has no full-bleed print file`);
         return new Response(JSON.stringify({ error: 'That artwork style is not available for this product' }), {
@@ -289,7 +299,9 @@ export default async (req, context) => {
                     : aspectBySlug[item.slug].aspect), '×')
                 : (SIZE_LABELS[item.size] || item.size)
             }`,
-            styleLabelFor(item.artworkStyle, hasFullBleed[item.slug]),
+            /* No style is offered any more, so Classic is never named; a build
+               made full bleed before December 2026 still says so. */
+            styleLabelFor(item.artworkStyle, false),
             item.fee
               ? `includes £${item.fee.toFixed(2)} ${item.buildKind === 'customise' ? 'customising' : 'personalisation'}`
               : null,

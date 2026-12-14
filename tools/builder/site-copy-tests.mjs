@@ -104,5 +104,55 @@ console.log('\n5. the personalised page\'s "from"');
   ok(personalisedCardFrom(split, PRICES, 'not-a-design') === 'From £19.99', 'a design the fees do not name: the lowest fee, never the bare base');
 }
 
+console.log('\n6. covers are Classic only: no style choice, no full bleed, anywhere a customer looks');
+{
+  const pages = ['src/pages/store/[slug].astro', 'src/pages/store/[slug]/customise.astro', 'src/pages/store/comic-book-covers.astro',
+    'src/pages/store/personalised.astro', 'src/pages/personalise.astro', 'src/pages/services.astro', 'src/pages/index.astro',
+    'src/components/ProductBuilder.astro'];
+  /* Customer-facing text only: comments are allowed to say what was removed. */
+  const visible = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '').replace(/^\s*\/\/.*$/gm, '');
+  const hits = pages.filter((f) => /two styles|full[ -]?bleed|both styles|for scenes/i.test(visible(read(f))));
+  ok(!hits.length, 'no "two styles" / "Full bleed" wording on any page or in the builder', hits.join(', ') || 'none');
+  const prod = read('src/pages/store/[slug].astro');
+  ok(!/style-btn|hasStyleChoice|styleImages|fullBleed\b(?!` slot)/.test(visible(prod)) && !/artworkStyle:/.test(prod),
+    'the product page has no Style selector, no full-bleed image, and sends no artworkStyle (Classic)');
+  ok(/const canCustomise = !product\.isPersonalised && !!product\.classicSceneId;/.test(prod), 'and offers Customise only on a Classic design');
+  const cust = read('src/pages/store/[slug]/customise.astro');
+  ok(/defined\(classicSceneId\)\]/.test(cust) && !/fullBleed/.test(visible(cust)), 'the customise pages exist for Classic designs only');
+  const pb = read('src/scripts/product-builder.js');
+  ok(/cover: \['cover'\],/.test(pb) && /const CUSTOMISE_STYLE = 'classic';/.test(pb) && /const openStyle = 'classic';/.test(pb) && /const replaceStyle = 'classic';/.test(pb),
+    'the builder offers one cover, customises, opens and replaces Classic only');
+  ok(!/SWITCH_HINT = \{[^}]*'cover-fullbleed'/.test(pb) && !/id="(openStyle|replaceStyle|switchHint)"/.test(read('src/components/ProductBuilder.astro')),
+    'no full-bleed tooltip, hint or studio Style row');
+  ok(/const SHOPPER = \(MODE === 'customer' && !ADMIN\) \|\| CUSTOMISE;/.test(pb) && /vRow\.hidden = SHOPPER \|\|/.test(pb)
+    && /on\('variantStyled', 'click', \(\) => \{ if \(!SHOPPER\) showVariant/.test(pb),
+    'a customer (building or customising) has no Cutout / Full picture toggle; the studio and admin editor keep it');
+  ok(/const useCutout = variant === 'cutout' && \(MODE === 'studio' \|\| !!s\.cutoutUrl\);/.test(pb),
+    'and a cutout that never arrives still falls back to the full styled picture, by itself');
+  ok(/TEMPLATES\['cover-fullbleed'\]/.test(pb), 'the full-bleed template is kept only to open and print a scene drawn on it before');
+  ok(!/fullBleed \{/.test(read('src/lib/queries.ts')), 'the product query no longer reads the full-bleed slot');
+}
+
+console.log('\n7. covers A to Z by title, accents folded; nothing else reordered');
+{
+  const { sortCovers, withCoversInTitleOrder, titleSortKey } = await import('../../src/lib/cover-order.ts');
+  const t = (xs) => xs.map((x) => x.title);
+  const sorted = t(sortCovers([{ title: 'Kylie' }, { title: 'Kylian Mbappé' }, { title: 'adele' }, { title: 'Zorro' }, { title: 'Édith Piaf' }, { title: 'Bob Marley' }]));
+  ok(JSON.stringify(sorted) === JSON.stringify(['adele', 'Bob Marley', 'Édith Piaf', 'Kylian Mbappé', 'Kylie', 'Zorro']),
+    'case-insensitive, accents folded: Mbappé under K, Édith under E', sorted.join(' | '));
+  ok(titleSortKey('Kylian Mbappé') === 'kylian mbappe', 'the key folds é to e');
+  const mixed = [
+    { title: 'Zorro', category: 'comic-book-covers' }, { title: 'Icon B', category: 'comic-book-icons' },
+    { title: 'Adele', category: 'comic-book-covers' }, { title: 'Icon A', category: 'comic-book-icons' },
+    { title: 'Mbappé', category: 'comic-book-covers' },
+  ];
+  ok(JSON.stringify(t(withCoversInTitleOrder(mixed))) === JSON.stringify(['Adele', 'Icon B', 'Mbappé', 'Icon A', 'Zorro']),
+    'All Products: the covers A to Z in the places covers hold; the icons exactly where sortOrder put them');
+  ok(/const products = sortCovers\(await sanityClient\.fetch\(productsByCategoryQuery, \{ category: 'comic-book-covers' \}\)/.test(read('src/pages/store/comic-book-covers.astro')),
+    'the covers page lists them A to Z');
+  ok(/withCoversInTitleOrder\(await sanityClient\.fetch\(allProductsQuery\)/.test(read('src/pages/store/index.astro')), 'and so does All Products, filtered to covers');
+  ok(/order\(sortOrder asc\)/.test(read('src/lib/queries.ts')), 'the query still orders by sortOrder: the values and the other categories are untouched');
+}
+
 console.log(`\n${pass} passed, ${fail} failed.`);
 process.exit(fail ? 1 : 0);

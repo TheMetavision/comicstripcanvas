@@ -11,7 +11,11 @@ import {
   boxTransform, moveBox, dragBoxes, planRecentre, applyRecentre,
   offsetBetween, canLinkBoxes,
   sceneLinkFlag, linkFromScene, fieldMovesWithBox, applyFieldMovesWithBox,
+  boxBounds, boxesOutside, clampShift,
 } from '../../src/scripts/box-link.js';
+import { iconSafeRect, ICON_SAFE_MM, geom, faceBox, WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
+import fs from 'node:fs';
 
 let pass = 0, fail = 0;
 const ok = (c, l, e = '') => {
@@ -318,6 +322,83 @@ say('\n9. THE LINKED STATE SURVIVES A SAVE AND A RELOAD\n');
   const pinned = { id: 'q', boxRef: 'quote', linked: true };
   applyFieldMovesWithBox(pinned, undefined);
   ok(pinned.linked === true, 'an absent value leaves the field as the template made it');
+}
+
+/* ───────────────── icon caption boxes stay on the front face ───────────────── */
+say('\nICON BOXES STAY ON THE FACE (ICON_SAFE_MM inside it, never into the wrap)\n');
+{
+  const MM = 25.4;
+  /* Every size, both orientations, both wraps: the face IS the canvas (2:3 on
+     2:3), and a box anywhere in the safe rect -- drawn at any size and printed
+     at any other by scaling -- is at least ICON_SAFE_MM inside the fold. */
+  let worst = Infinity, faceIsCanvas = true;
+  for (const orient of ['portrait', 'landscape']) {
+    const sizes = builderSizes(orient);
+    for (const drawn of sizes) {
+      const c = { width: drawn.w * 300, height: drawn.h * 300 }, safe = iconSafeRect(c);
+      for (const printed of sizes) {
+        for (const finish of ['standard', 'gallery']) {
+          const g = geom(c, { w: printed.w, h: printed.h }, 'fill', WRAP[finish]), f = faceBox(c, g);
+          if (Math.abs(f.left) > 1e-6 || Math.abs(f.top) > 1e-6 || Math.abs(f.right - c.width) > 1e-6 || Math.abs(f.bottom - c.height) > 1e-6) faceIsCanvas = false;
+          const mmPerUnit = MM / g.ppi;
+          worst = Math.min(worst, (safe.left - f.left) * mmPerUnit, (safe.top - f.top) * mmPerUnit,
+            (f.right - safe.right) * mmPerUnit, (f.bottom - safe.bottom) * mmPerUnit);
+        }
+      }
+    }
+  }
+  ok(faceIsCanvas, 'an icon\'s face is its whole canvas at every size, standard and gallery wrap: the wrap is all outside it');
+  ok(Math.abs(worst - ICON_SAFE_MM) < 0.01 && ICON_SAFE_MM === 5,
+    'the safe rect is at least 5 mm inside the fold at every size drawn × every size printed × both wraps (exactly 5 at the smallest)', `${worst.toFixed(3)} mm`);
+
+  /* The template's own positions, and compose's default move, all inside it at every size. */
+  const src = fs.readFileSync('src/scripts/product-builder.js', 'utf8');
+  const num = (e) => e.split('/').map(Number).reduce((a, b) => a / b);
+  const posSrc = src.match(/const ICON_POS = \{\s*portrait: (\[\[.*?\]\]),\s*landscape: (\[\[.*?\]\]),/s);
+  const POS = { portrait: JSON.parse(posSrc[1].replace(/[\d.]+ \/ [\d.]+/g, (e) => String(num(e)))),
+    landscape: JSON.parse(posSrc[2].replace(/[\d.]+ \/ [\d.]+/g, (e) => String(num(e)))) };
+  const REF = { portrait: [3600, 5400], landscape: [5400, 3600] };
+  const DEF = { portrait: { x: -0.333, y: 0.803 }, landscape: { x: 0.544, y: 0.722 } };
+  const BX = JSON.parse(fs.readFileSync('src/data/builder/icon_boxes.json', 'utf8'));
+  const bad = [];
+  for (const orient of ['portrait', 'landscape']) {
+    for (const z of builderSizes(orient)) {
+      const W = z.w * 300, H = z.h * 300, k = W / REF[orient][0], safe = iconSafeRect({ width: W, height: H });
+      for (const shift of [{ x: 0, y: 0 }, { x: DEF[orient].x * W, y: DEF[orient].y * H }]) {
+        const boxes = BX.map((b, i) => ({ id: b.id, x: POS[orient][i][0] * W, y: POS[orient][i][1] * H, dx: shift.x, dy: shift.y, width: b.width * k, height: b.height * k }));
+        for (const o of boxesOutside(boxes, safe)) bad.push(`${orient} ${z.key} ${shift.x ? 'moved' : 'template'} ${o.id}`);
+      }
+    }
+  }
+  ok(!bad.length, 'the template positions and compose\'s default move are inside it, portrait and landscape, every size', bad.join(', ') || 'none outside');
+
+  /* The clamp. */
+  const safe = { left: 100, top: 100, right: 900, bottom: 1400 };
+  const a = { id: 'a', x: 500, y: 200, dx: 0, dy: 0, width: 300, height: 100 };
+  const b = { id: 'b', x: 520, y: 320, dx: 0, dy: 0, width: 200, height: 80 };
+  let st = clampShift([a], 500, 0, safe);
+  ok(st.sx === 100 && st.sy === 0, 'a drag past the right stops with the box on the safe edge', JSON.stringify(st));
+  st = clampShift([a], -1000, -1000, safe);
+  ok(st.sx === -400 && st.sy === -100, 'and past the top-left the same', JSON.stringify(st));
+  st = clampShift([a, b], 0, 5000, safe);
+  ok(st.sy === 1400 - 400, 'a linked pair stops as one, at the lower box\'s edge, the gap kept', JSON.stringify(st));
+  ok(JSON.stringify(clampShift([a], 30, -20, safe)) === JSON.stringify({ sx: 30, sy: -20 }), 'a move inside the area is untouched');
+  const grown = { ...a, y: 180, grow: 120 };
+  ok(boxBounds(grown).top === 60 && boxesOutside([grown], safe)[0]?.over.top === 40, 'growth counts: a box grown above the line is outside, by how much');
+  const old = { id: 'o', x: 950, y: 500, dx: 0, dy: 0, width: 100, height: 100 };
+  st = clampShift([old], 1, 0, safe);
+  ok(st.sx === -150, 'a box from before the rule, already past it, is brought in by the first move and never further out', JSON.stringify(st));
+  ok(boxesOutside([a, b], safe).length === 0 && boxesOutside([old], safe)[0].over.right === 150, 'boxesOutside names the box and the edge');
+
+  /* Wired in: the builder, compose. */
+  ok(/if \(safe\) \(\{ sx, sy \} = clampShift\(boxesLinked \? T\.boxes : \[b\], sx, sy, safe\)\)/.test(src),
+    'the builder clamps every box drag (studio and customer alike), linked or not');
+  ok(/const safeTop = \(\) => Math\.max\([^;]*iconSafe\(\) \? iconSafe\(\)\.top/.test(src), 'box growth stops at the safe top');
+  ok(/x: safe\.left, y: safe\.top[\s\S]{0,200}'data-role': 'guide'/.test(src), 'and shows the limit while moving, as a guide (never exported)');
+  const compose = fs.readFileSync('tools/builder/compose.mjs', 'utf8'), lib = fs.readFileSync('tools/builder/compose-lib.mjs', 'utf8');
+  ok(/const outside = built\.layout\.outside \|\| \[\];[\s\S]{0,900}needsPlacement = true;/.test(compose),
+    'compose refuses (needs placement, never saved) a layout with a box past it, and reports which box and edge');
+  ok(/safe = iconSafeRect\(canvas\);\s*const sx = Math\.max\(ICON_SAFE \* W, safe\.mx\)/.test(lib), 'and its own box-move search keeps inside it');
 }
 
 say(`\n${pass} passed, ${fail} failed.`);

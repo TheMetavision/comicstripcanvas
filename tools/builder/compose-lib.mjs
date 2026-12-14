@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { productSlug } from '../../netlify/functions/_shared/slug.mjs';
 import { CATEGORY_FOR_TEMPLATE } from '../../netlify/functions/_shared/catalogue-category.mjs';
-import { geom, faceBox, pageBox } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { geom, faceBox, pageBox, iconSafeRect, ICON_SAFE_MM } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { builderSizes } from '../../netlify/functions/_shared/sizes.mjs';
 import { slugFor } from './_cli.mjs';
 /* The meta description is shared with tools/fix-meta-descriptions.mjs, so a
@@ -1168,7 +1168,10 @@ export function planIconPlacement({ natW, natH, panel, canvas, boxes, faces, ove
   }
 
   /* (b) both boxes together, anywhere their union stays inside the margin. */
-  const W = canvas.width, H = canvas.height, sx = ICON_SAFE * W, sy = ICON_SAFE * H;
+  /* The stricter of this search's own margin and the face's safe area (the
+     boxes never go toward the wrap: print-geometry iconSafeRect). */
+  const W = canvas.width, H = canvas.height, safe = iconSafeRect(canvas);
+  const sx = Math.max(ICON_SAFE * W, safe.mx), sy = Math.max(ICON_SAFE * H, safe.my);
   const u = {
     x0: Math.min(...boxes.map((b) => b.x)), y0: Math.min(...boxes.map((b) => b.y)),
     x1: Math.max(...boxes.map((b) => b.x + b.w)), y1: Math.max(...boxes.map((b) => b.y + b.h)),
@@ -1195,7 +1198,7 @@ export function planIconPlacement({ natW, natH, panel, canvas, boxes, faces, ove
         + `${Math.round(best.shift.x)}, ${Math.round(best.shift.y)}` };
   }
   return { ...base, status: 'needs-placement',
-    reason: `no pan (range ±${Math.round(img0.mx)}, ±${Math.round(img0.my)}) and no box position inside the ${ICON_SAFE * 100}% margin clears the face` };
+    reason: `no pan (range ±${Math.round(img0.mx)}, ±${Math.round(img0.my)}) and no box position inside the margin (${ICON_SAFE * 100}%, and at least ${ICON_SAFE_MM} mm at the smallest size) clears the face` };
 }
 
 /** Quotes fitted below 70% of the template's base size, for the run log. */

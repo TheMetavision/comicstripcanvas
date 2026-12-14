@@ -300,6 +300,8 @@ say('\n1. A PAID BUILD REOPENS AS IT WAS SAVED\n');
     ok(panel.imageVariant === 'cutout',
       'and the variant is the one the customer chose, not one inferred', panel.imageVariant);
     ok(panel.placeholder === false, 'the panel is not a placeholder');
+    ok(b.$('variantRow') && !b.$('variantRow').hidden,
+      'the admin editor keeps the Cutout / Full picture toggle (only a customer has none)');
 
     const title = (r.text || []).find((t) => t.id === 'title');
     ok(title && title.value === 'CUSTOMER TITLE', 'their wording is there', title && title.value);

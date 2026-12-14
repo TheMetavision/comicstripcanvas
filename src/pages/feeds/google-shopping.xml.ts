@@ -83,9 +83,10 @@ function truncate(str: string, max: number): string {
 export const GET: APIRoute = async () => {
   try {
     /* personalisationFee is the fee the customer actually pays on top, from the
-       same field checkout.mjs prices from. classicSceneId and the full-bleed
-       scene id say whether the design can be reopened through "Customise this
-       design", which decides the returns label.
+       same field checkout.mjs prices from. classicSceneId says whether the
+       design can be reopened through "Customise this design", which decides the
+       returns label. (Only the Classic design is customised: covers are Classic
+       only from December 2026.)
 
        NO BLOCK COMMENTS INSIDE THE QUERY. GROQ has no C-style comment syntax,
        so one in here parses as part of the projection and the whole feed
@@ -102,7 +103,6 @@ export const GET: APIRoute = async () => {
       isPersonalised,
       personalisationFee,
       classicSceneId,
-      "fullBleedSceneId": fullBleed.sceneId,
       featured
     }`;
 

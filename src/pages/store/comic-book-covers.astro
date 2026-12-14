@@ -7,8 +7,11 @@ import { sanityClient } from '../../lib/sanity';
 import { productsByCategoryQuery } from '../../lib/queries';
 import FAQSection from '../../components/FAQSection.astro';
 import { faqsFor } from '../../lib/faqs';
+import { sortCovers } from '../../lib/cover-order';
 
-const products = await sanityClient.fetch(productsByCategoryQuery, { category: 'comic-book-covers' });
+/* A to Z by title (accents folded), not sortOrder: a new cover falls into place
+   by its name (src/lib/cover-order.ts). */
+const products = sortCovers(await sanityClient.fetch(productsByCategoryQuery, { category: 'comic-book-covers' }) || []);
 const faqs = await faqsFor('comic-book-covers');
 if (!products?.length) throw new Error('[store] Sanity returned no products'); // fail the build, not ship an empty listing
 ---
@@ -35,7 +38,7 @@ if (!products?.length) throw new Error('[store] Sanity returned no products'); /
         COMIC BOOK <span class="text-comic-red">COVER ART</span>
       </h1>
       <p class="font-source text-gray-300 text-lg max-w-2xl">
-        Icons as you've never seen them before. Dramatic, vintage-inspired cover art with bold compositions and classic comic book colour palettes — make your walls the hero of the room. Many covers come in two styles — Classic and Full bleed — choose on the product page.
+        Icons as you've never seen them before. Dramatic, vintage-inspired cover art with bold compositions and classic comic book colour palettes — make your walls the hero of the room.
       </p>
     </div>
   </section>

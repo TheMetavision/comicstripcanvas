@@ -657,6 +657,11 @@ async function saveCustomise(form) {
   }
   const style = styleOr((form.get('style') || '').toString().trim().toLowerCase() === 'fullbleed'
     ? FULL_BLEED : (form.get('style') || '').toString().trim());
+  /* Covers are Classic only from December 2026: a product's old full-bleed
+     design is never offered for customising, so a request for it is refused. */
+  if (style !== CLASSIC) {
+    return json({ error: 'This design can only be customised in its Classic style' }, 400);
+  }
 
   let recipe;
   try { recipe = JSON.parse((form.get('recipe') || '').toString()); }
@@ -832,6 +837,12 @@ async function finalise(form) {
   }
   if (!recipe || typeof recipe !== 'object' || !recipe.template) {
     return json({ error: 'Recipe is missing its template' }, 400);
+  }
+  /* Covers are Classic only from December 2026. The builder no longer offers
+     the full-bleed cover, so a new build can never be one. (A build finalised
+     as one before stays as it is: this only refuses new finalises.) */
+  if (recipe.template === 'cover-fullbleed') {
+    return json({ error: 'The full-bleed cover is no longer available — please choose the Classic cover.' }, 400);
   }
 
   const existing = await sanity.fetch('*[_id == $id][0]{ _id, _rev, status, photoKeys, photos }', { id: docIdFor(id) });

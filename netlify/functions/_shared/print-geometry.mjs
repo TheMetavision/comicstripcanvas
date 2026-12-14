@@ -29,6 +29,8 @@
  */
 
 /** Inches of design beyond the face, per finish. Poster has no wrap. */
+import { SIZE_INCHES } from './sizes.mjs';
+
 export const WRAP = { poster: 0, standard: 1.5, gallery: 2.5 };
 
 /**
@@ -178,6 +180,42 @@ export function cutoutClipRect(canvas, g, clip) {
  * 28 on a 16 in one. reprojectScene recomputes the rect for the face being
  * printed (data-role="fold-clip"); a scene without one is left as it was.
  */
+/* ───────────────────── an icon's caption boxes stay on the face ─────────────
+ *
+ * The icon's picture runs round the sides of a canvas; its two caption boxes
+ * (the quote and the attribution) must not. They are kept ICON_SAFE_MM inside
+ * the front face, always: a box that reaches the fold reads as a mistake, and
+ * the stretch round a frame moves the fold by a millimetre or two either way.
+ * 5 mm is clear of that and of the 3 mm the masthead bleeds past the fold
+ * (FOLD_BLEED_MM, below), and every template default sits outside it at every size.
+ *
+ * An icon's canvas IS its face: every size is 2:3, the canvas's own shape, so
+ * the face fills it (padX = padY = 0) and the wrap is all outside it. That
+ * holds for standard (1.5") and gallery (2.5") wraps alike -- the wrap adds
+ * paper outside the face and moves nothing on it.
+ *
+ * The margin is measured at the SMALLEST face. A stock icon is drawn once and
+ * printed at every size by scaling the one scene, so a box 5 mm in at 16x24
+ * would be 2.5 mm in at 8x12. Taken at 8x12, it is 5 mm there and more at the
+ * larger sizes, whichever size the design was drawn at.
+ */
+export const ICON_SAFE_MM = 5;
+
+/** The smallest face an icon is sold at, [w, h] in inches, for this canvas's way up. */
+export function smallestFace(canvas) {
+  const sides = Object.values(SIZE_INCHES);
+  const long = Math.min(...sides.map((s) => s[0])), short = Math.min(...sides.map((s) => s[1]));
+  return Number(canvas.height) >= Number(canvas.width) ? [short, long] : [long, short];
+}
+
+/** Where an icon's caption boxes may go: the face inset by ICON_SAFE_MM at the smallest size. */
+export function iconSafeRect(canvas) {
+  const W = Number(canvas.width), H = Number(canvas.height);
+  const [fw, fh] = smallestFace(canvas), inch = ICON_SAFE_MM / 25.4;
+  const mx = W * inch / fw, my = H * inch / fh;
+  return { left: mx, top: my, right: W - mx, bottom: H - my, mx, my };
+}
+
 export const FOLD_BLEED_MM = 3;
 export const foldBleedUnits = (g) => FOLD_BLEED_MM / 25.4 * g.ppi;
 export function foldClipRect(canvas, g) {

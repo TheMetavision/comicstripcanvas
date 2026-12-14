@@ -382,6 +382,48 @@ say('\n5. THE REQUEST IS STILL VALIDATED\n');
   ok(sanityStub.docs.size === 0, 'none of which wrote a document', String(sanityStub.docs.size));
 }
 
+say('\n5b. COVERS ARE CLASSIC ONLY (December 2026)\n');
+{
+  resetAll();
+  const post = (fd) => personaliseSave(new Request('https://test.local/api/personalise-save', { method: 'POST', body: fd }), { ip: '203.0.113.9' });
+  const cust = new FormData();
+  cust.set('kind', 'customise'); cust.set('productId', 'product-gizmo'); cust.set('style', 'fullbleed');
+  cust.set('recipe', JSON.stringify({ template: 'cover-fullbleed', svg: '<svg/>' }));
+  let r = await post(cust);
+  ok(r.status === 400 && /Classic/.test((await r.json()).error || ''), 'a customise of the full-bleed design is refused', String(r.status));
+
+  const { body: made } = await upload({ templateId: 'cover' });
+  const fin = new FormData();
+  fin.set('id', made.id);
+  fin.set('recipe', JSON.stringify({ template: 'cover-fullbleed', svg: '<svg/>' }));
+  const before = JSON.stringify(sanityStub.docs.get(DOC(made.id)));
+  r = await post(fin);
+  ok(r.status === 400 && /no longer available/.test((await r.json()).error || ''), 'a new build finalised as the full-bleed cover is refused', String(r.status));
+  ok(JSON.stringify(sanityStub.docs.get(DOC(made.id))) === before, 'and its document is left as it was');
+}
+{
+  /* The studio: neither the full-bleed slot nor the full-bleed template can be saved. */
+  resetAll();
+  const studioSave = (await import(`${ROOT}netlify/functions/studio-save.mjs`)).default;
+  const hadSecret = process.env.CSC_INTERNAL_SECRET, hadToken = process.env.SANITY_WRITE_TOKEN;
+  process.env.CSC_INTERNAL_SECRET = 'studio-secret'; process.env.SANITY_WRITE_TOKEN ||= 'test-token';
+  const save = (fields) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+    return studioSave(new Request('https://test.local/api/studio-save', {
+      method: 'POST', body: fd, headers: { 'X-CSC-Internal-Secret': 'studio-secret' },
+    }));
+  };
+  const recipe = (template) => JSON.stringify({ template });
+  let r = await save({ productId: 'product-gizmo', style: 'fullBleed', sceneSvg: '<svg/>', recipe: recipe('cover') });
+  ok(r.status === 400 && /Classic only/.test((await r.json()).error || ''), 'studio: a replace into the full-bleed slot is refused', String(r.status));
+  r = await save({ title: 'New Cover', sceneSvg: '<svg/>', recipe: recipe('cover-fullbleed') });
+  ok(r.status === 400 && /Classic only/.test((await r.json()).error || ''), 'studio: a full-bleed cover cannot be saved as a product', String(r.status));
+  ok(sanityStub.docs.size === 0, 'and neither wrote anything', String(sanityStub.docs.size));
+  process.env.CSC_INTERNAL_SECRET = hadSecret; if (hadToken === undefined) delete process.env.SANITY_WRITE_TOKEN;
+  if (hadSecret === undefined) delete process.env.CSC_INTERNAL_SECRET;
+}
+
 /* ----------------------------------- 6. no template is not a broken template */
 
 say('\n6. AN UPLOAD WITH NO TEMPLATE\n');
@@ -600,20 +642,22 @@ say('\n9. CHECKOUT: THE REFUSALS\n');
   ok((await postCheckout([line({ personalisationId: 'not-a-build' })])).status === 400,
     'a malformed build reference is a 400');
 
-  /* full bleed is refused unless the product actually has that print file */
+  /* Covers are Classic only from December 2026: a full-bleed stock line is
+     refused whether or not the product still has the slot, and says how to fix it. */
   resetAll(); seed(product('gizmo'));
   let r = await postCheckout([line({ artworkStyle: 'fullBleed' })]);
-  ok(r.status === 400 && /not available/.test(r.body.error || ''),
+  ok(r.status === 400 && /no longer available/.test(r.body.error || ''),
     'a full-bleed line on a product without one is refused', r.body.error);
 
   resetAll();
   seed(product('gizmo', { fullBleed: { printFile: { asset: { _ref: 'image-x' } } } }));
   r = await postCheckout([line({ artworkStyle: 'fullBleed' })]);
-  ok(r.status === 200, 'and accepted on a product that has one', String(r.status));
+  ok(r.status === 400 && /no longer available/.test(r.body.error || '') && !stripeStub.lastSession(),
+    'and on a product that still has one: no session is made', r.body.error);
+  await postCheckout([line({})]);
   let charged = stripeStub.linesOf(stripeStub.lastSession())[0];
-  ok(charged.metadata.artworkStyle === 'fullBleed', 'with the style in the metadata',
-    charged.metadata.artworkStyle);
-  ok(/Full bleed/.test(charged.description), 'and named on the Stripe page', charged.description);
+  ok(charged.metadata.artworkStyle === 'classic' && !/Classic|Full bleed/.test(charged.description),
+    'that product sells Classic, unlabelled: there is no style to name', charged.description);
 
   resetAll(); seed(product('gizmo'));
   await postCheckout([line({})]);
@@ -1061,7 +1105,8 @@ say('\n10b. WEBHOOK: SIZE READS THE WAY THE PICTURE IS SHAPED\n');
   ok(line?.size === 'Small (12×8")', 'a landscape product says 12×8, not 8×12', line?.size);
 }
 {
-  /* Two styles: now the style IS worth naming, on the line and in the email. */
+  /* A product that still has the old full-bleed slot (December 2026: covers
+     are Classic only). Its Classic line is not labelled: there is no choice. */
   resetAll();
   seed(product('gizmo', {
     images: [{ asset: { _ref: LISTING_REF, url: 'https://cdn.test/l.jpg', metadata: { dimensions: { aspectRatio: 0.6667 } } } }],
@@ -1071,8 +1116,8 @@ say('\n10b. WEBHOOK: SIZE READS THE WAY THE PICTURE IS SHAPED\n');
   const session = seedPaidSessionWithBuild(null, 'cs_test_paid_two');
   await postWebhook(stripeEvent('checkout.session.completed', session));
   const line = sanityStub.docs.get(`order.${session.id}`)?.lineItems?.[0];
-  ok(line?.artworkStyleLabel === 'Classic cover',
-    'a two-style product names the style on the line', line?.artworkStyleLabel);
+  ok(!line?.artworkStyleLabel,
+    'a product with an old full-bleed slot no longer names Classic on the line', String(line?.artworkStyleLabel));
 }
 
 say('\n10c. THE PRINT FILE FOR AN ORDER LINE\n');

@@ -185,3 +185,49 @@ export function applyFieldMovesWithBox(f, saved) {
   if (f && f.boxRef && typeof saved === 'boolean') f.linked = saved;
   return f;
 }
+
+/* ------------------------------------------------- staying on the face */
+
+/**
+ * A box's extent on the canvas, growth included (it grows upwards, so the top
+ * moves and the bottom stays). b.width and b.height are already canvas units.
+ */
+export function boxBounds(b) {
+  const x = b.x + (b.dx || 0), y = b.y + (b.dy || 0), grow = b.grow || 0;
+  return { left: x, top: y - grow, right: x + b.width, bottom: y + b.height };
+}
+
+/** The boxes that reach outside `safe`, and how far, in canvas units. */
+export function boxesOutside(boxes, safe) {
+  const out = [];
+  for (const b of boxes || []) {
+    const r = boxBounds(b);
+    const over = {
+      left: Math.max(0, safe.left - r.left), top: Math.max(0, safe.top - r.top),
+      right: Math.max(0, r.right - safe.right), bottom: Math.max(0, r.bottom - safe.bottom),
+    };
+    if (over.left > 0.5 || over.top > 0.5 || over.right > 0.5 || over.bottom > 0.5) out.push({ id: b.id, over });
+  }
+  return out;
+}
+
+/**
+ * The part of a drag step (sx, sy) that keeps every moving box inside `safe`.
+ *
+ * Measured on the moving boxes together, so a linked pair stops as one and its
+ * gap is kept. A box that is already outside (a design from before the rule)
+ * is brought in by the first step that moves it, and never further out.
+ */
+export function clampShift(boxes, sx, sy, safe) {
+  if (!safe || !boxes || !boxes.length) return { sx, sy };
+  const rs = boxes.map(boxBounds);
+  const u = {
+    left: Math.min(...rs.map((r) => r.left)), top: Math.min(...rs.map((r) => r.top)),
+    right: Math.max(...rs.map((r) => r.right)), bottom: Math.max(...rs.map((r) => r.bottom)),
+  };
+  const clamp = (v, lo, hi) => (lo > hi ? 0 : Math.min(hi, Math.max(lo, v)));
+  return {
+    sx: clamp(sx, safe.left - u.left, safe.right - u.right),
+    sy: clamp(sy, safe.top - u.top, safe.bottom - u.bottom),
+  };
+}

@@ -69,7 +69,7 @@ import {
   sniffImage, dropName, resolveSceneImages,
   coverBleedTarget, cutEdges, bleedShortfall,
 } from './compose-lib.mjs';
-import { WRAP } from '../../netlify/functions/_shared/print-geometry.mjs';
+import { WRAP, ICON_SAFE_MM } from '../../netlify/functions/_shared/print-geometry.mjs';
 import {
   STRIP_PANELS, listStills, pickStills, picksFileFor, writePicks, readPicks, parsePanelsCell, styledFor,
   styleCommand, stripBackground, parseBackground, planPanelCrop, stripSlugCheck,
@@ -117,11 +117,7 @@ compose.mjs — lay catalogue covers out through the real studio builder
   --raw              strips: lay out from the raw stills, preview only,
                      watermarked UNSTYLED. Without it every panel must have its
                      styled copy in <Strip folder>\\styled\\
-  --full-bleed       covers: lay each row out as the FULL-BLEED cover instead,
-                     from the row's styled picture (the artwork file that is not
-                     the cutout), preview only. The picture covers the page with
-                     the face below the title; the caption boxes and the title
-                     take the picture's two predominant colours
+  --full-bleed       refused: covers are Classic only (December 2026)
   --art-root <dir>   where each row's <Cover>\\ folder is
                      (default ${DEFAULT_ART_ROOT})
   --out <dir>        output folder (default <art-root>\\_compose\\<timestamp>)
@@ -793,8 +789,10 @@ export async function main(argv, {
   const ICON = KIND === 'icons';
   const STRIP = KIND === 'strips';
   const PICK = !!opts.pick, RAW = !!opts.raw, FULL = !!opts['full-bleed'];
-  if (FULL && (ICON || STRIP)) { log('  --full-bleed is for covers.'); return { exitCode: 2, rows: [] }; }
-  if (FULL && opts.save) { log('  --full-bleed is preview only: it never goes with --save.'); return { exitCode: 2, rows: [] }; }
+  /* Covers are Classic only from December 2026: nothing is laid out full bleed
+     any more, not even as a preview. (The builder keeps the template so a scene
+     drawn on it before can still be opened and printed.) */
+  if (FULL) { log('  --full-bleed is gone: covers are Classic only now.'); return { exitCode: 2, rows: [] }; }
   if ((PICK || RAW) && !STRIP) { log('  --pick and --raw are for --kind strips.'); return { exitCode: 2, rows: [] }; }
   if ((PICK || RAW) && opts.save) {
     log(`  --${PICK ? 'pick' : 'raw'} is preview only: it never goes with --save.`);
@@ -1032,6 +1030,20 @@ export async function main(argv, {
             if (dk) rec.notes = [...(rec.notes || []), `${id} box darkened ${dk.from} → ${dk.to} (white ${dk.before}:1 → ${dk.after}:1)`];
           }
           needsPlacement = p.status === 'needs-placement';
+          /* The caption boxes stay on the front face, ICON_SAFE_MM inside it at
+             the smallest size (print-geometry iconSafeRect): the picture wraps
+             round the frame, the boxes never do. A layout that puts one past it
+             is not saved; it is reported as needing placement. */
+          const outside = built.layout.outside || [];
+          rec.boxes.safe = { mm: ICON_SAFE_MM, ok: !outside.length, outside };
+          if (outside.length) {
+            const why = outside.map((o) => `${o.id} box ${Object.entries(o.over).filter(([, v]) => v > 0.5)
+              .map(([edge, v]) => `${Math.round(v)} past the ${edge}`).join(', ')}`).join('; ')
+              + ` — inside the ${ICON_SAFE_MM} mm safe margin, toward the wrap`;
+            rec.placementReason = p.status === 'needs-placement' && p.reason ? `${p.reason}; ${why}` : why;
+            rec.placement = 'needs-placement';
+            needsPlacement = true;
+          }
           rec.review = p.status === 'no-face';
           if (session.problems.length) rec.pageProblems = session.problems.slice(0, 8);
         } else {

@@ -156,6 +156,10 @@ say('\n4. THE ROUTES THEMSELVES\n');
   const photo = read('netlify/edge-functions/personalisation-photo-stream.ts');
   const artFn = read('netlify/functions/customise-scene.mjs');
   const photoFn = read('netlify/functions/personalisation-photo.mjs');
+  /* Covers are Classic only from December 2026: the scene route refuses the
+     full-bleed design; the artwork route still serves an old build's art. */
+  ok(/if \(!wantsArt && style === FULL_BLEED\) \{\s*return json\(\{ error: 'This design cannot be customised'/.test(artFn),
+    'customise-scene will not open a full-bleed design for customising (its artwork route still answers, for old builds)');
 
   for (const [name, src] of [['artwork', art], ['photograph', photo]]) {
     ok(/type: 'stream'/.test(src), `the ${name} route asks for a stream`);
