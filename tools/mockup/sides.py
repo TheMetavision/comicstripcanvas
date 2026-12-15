@@ -65,6 +65,23 @@ OUTER_MARGIN = 1.5
 MITRE_MAX = 14.0
 # Empty steps tolerated while crossing a patchy mask past a corner.
 MITRE_GAP = 2
+# The panel's two short ends (its CAPS) follow the photograph. A side seen at
+# an angle recedes towards a vanishing point, so its cap is not square to the
+# face: on the studio Gallery canvases the bottom cap climbs twelve to sixteen
+# pixels between the face's corner and the wrap's outer edge. A square cap
+# painted that wedge of table as canvas side, lit by the table, which is the
+# pale triangle under every Gallery canvas's bottom-left corner. So where the
+# keyed band ends is measured at each depth, a line fitted through those ends,
+# and the panel's outer corner put where that line reaches the outer edge.
+# Positive = the cap leans in from the corner, negative = it runs on past it.
+CAP_MAX = 24.0
+# Fewer measured depths than this and the cap falls back to the mitre.
+CAP_MIN_POINTS = 4
+# A cap leaning in by less than this is left to the mitre. The Gallery caps
+# lean 9 to 17 px and are real; the room and 18mm ends measure 2 to 4 px, which
+# is the rounded rim of the placeholder rather than the box's perspective -- drawn,
+# it tipped the room canvas's bottom end visibly out of line with the face.
+CAP_MIN_LEAN = 6.0
 
 
 def outward_normal(a, b):
@@ -195,6 +212,29 @@ def _mitre_extent(mask, corner, along, n, depth):
     return out
 
 
+def _cap(mask, corner, inward, n, depth_outer):
+    """
+    Where the band really ends at this corner, at the panel's outer edge.
+
+    For each depth o out from the fold, the first step along the side (from
+    MITRE_MAX past the corner to CAP_MAX in from it) that lands on the keyed
+    band. Those ends lie on the cap's own line; a robust straight fit through
+    them, read at the outer edge, is how far in (positive) or out (negative)
+    the outer corner sits. None when the band is too patchy to say.
+    """
+    corner = np.asarray(corner, float)
+    os_, es = [], []
+    for o in range(1, max(2, int(round(depth_outer)))):
+        for e in np.arange(-MITRE_MAX, CAP_MAX + 0.5, 0.5):
+            if (_at(mask, corner + inward * e + n * o) or 0) > 0:
+                os_.append(float(o)); es.append(float(e))
+                break
+    if len(os_) < CAP_MIN_POINTS:
+        return None
+    m, c = _robust_line(np.array(os_), np.array(es))
+    return float(np.clip(m * depth_outer + c, -MITRE_MAX, CAP_MAX))
+
+
 def measure(scene, mask, quad):
     """
     Which sides of this face carry an edge band, and how deep it is.
@@ -219,7 +259,9 @@ def measure(scene, mask, quad):
                     "inner": _robust_line(ts, inner),
                     "presence": presence,
                     "mitre": (_mitre_extent(mask, a_pt, -t, n, line[1]),
-                              _mitre_extent(mask, b_pt, t, n, line[0] + line[1]))}
+                              _mitre_extent(mask, b_pt, t, n, line[0] + line[1])),
+                    "cap": (_cap(mask, a_pt, t, n, line[1] + OUTER_MARGIN),
+                            _cap(mask, b_pt, -t, n, line[0] + line[1] + OUTER_MARGIN))}
     return found
 
 
@@ -256,6 +298,13 @@ def constructed_poly(quad, i, band):
     # left exactly where they are, because they are the face's corners and the
     # junction is the one thing here that is not allowed to be approximate.
     ea, eb = band.get("mitre", (0.0, 0.0))
+    # A measured cap wins over the mitre: the mitre only ever runs outward,
+    # and a receding side's cap usually leans inward (see CAP_MAX).
+    ca, cb = band.get("cap", (None, None))
+    if ca is not None and ca >= CAP_MIN_LEAN:
+        ea = -ca
+    if cb is not None and cb >= CAP_MIN_LEAN:
+        eb = -cb
     return [list(a), list(b),
             list(b + n * db + t * eb),
             list(a + n * da - t * ea)]

@@ -426,6 +426,9 @@
             592.79
           ]
         ],
+        "nudge": {
+          "bottom": -9.0
+        },
         "acceptedAspect": 1.4142
       }
     ],

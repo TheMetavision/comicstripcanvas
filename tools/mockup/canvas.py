@@ -168,6 +168,26 @@ def face_poly(quad, panels):
     return out
 
 
+def drawn_panel(poly, g, i):
+    """
+    The panel as painted: its ends carried out to where the face is painted.
+
+    face_poly grows the face FAR_SIDE_OVERLAP_PX past every edge with no panel,
+    so the painted face's corner sits that far along this side's own line past
+    the quad corner the panel is built from. Painting the panel from the quad
+    corner left a step of that size where the side's end meets the face's
+    bottom (or top) edge -- the notch at the room canvas's bottom-left. Both
+    ends of the panel move by the same vector as its inner corner, so the cap
+    keeps its measured angle and the shared edge stays on the same line. The
+    geometry the checks read (g["panels"]) is not changed.
+    """
+    q, f = g["quad"], g["face"]
+    da = np.asarray(f[i], float) - np.asarray(q[i], float)
+    db = np.asarray(f[(i + 1) % 4], float) - np.asarray(q[(i + 1) % 4], float)
+    a, b, b2, a2 = (np.asarray(p, float) for p in poly)
+    return [list(a + da), list(b + db), list(b2 + db), list(a2 + da)]
+
+
 # -------------------------------------------------------------- the print file
 
 def face_of(print_img, wrap):
@@ -287,7 +307,7 @@ def compose(scene_name, info, scene, edge, prints, shading_dir=SHADING, fill=Tru
         p = prints[g["name"]]
         for i, poly in g["panels"].items():
             tex = band_of(p["img"], p["wrapPx"], p["depthPx"], i)
-            composed, a = paint_side(composed, plate, up(poly, k), tex, lit=lit)
+            composed, a = paint_side(composed, plate, up(drawn_panel(poly, g, i), k), tex, lit=lit)
             drawn = np.maximum(drawn, a)
 
     # The keyed pink the geometry did not reach (the attempt's 23 corner pixels).
@@ -400,7 +420,7 @@ def check_aa(scene_name, info, scene, edge, prints, shading_dir=SHADING):
             if i not in g["panels"]:
                 edges.append((f"{g['name']} face {SIDES[i]}", q[i], q[(i + 1) % 4]))
         for i, poly in g["panels"].items():
-            p = up(poly, k)
+            p = up(drawn_panel(poly, g, i), k)
             edges.append((f"{g['name']} {SIDES[i]} side outer", p[2], p[3]))
     tested, bad, worst, untestable = 0, [], 0.0, 0
     for label, a, b in edges:
