@@ -1,6 +1,6 @@
 ---
 import { sanityImg, sanitySrcset, sanityDims, localImg, localSrcset } from '../lib/sanityImage';
-const WORKSHOP = 'https://cdn.sanity.io/images/lwbwahym/production/07bd5f64e7e480d35301b835de2539be009d4b1c-2752x1536.jpg';
+const WORKSHOP = 'https://cdn.sanity.io/images/lwbwahym/production/a1bfa4d08563340cf4e99dbbbd07765b13d39a6e-2688x1520.jpg';
 import BaseLayout from '../layouts/BaseLayout.astro';
 import FAQAccordion from '../components/FAQAccordion.astro';
 import PricingGrid from '../components/PricingGrid.astro';
@@ -73,7 +73,7 @@ const stripImgs = (categoryImages.strips || []).filter((img: any) => img?.asset)
           </div>
         </div>
         <div class="aspect-[4/3] border-4 border-comic-red overflow-hidden" style="box-shadow: 6px 6px 0 #000;">
-          <img src={sanityImg(WORKSHOP, 600)} srcset={sanitySrcset(WORKSHOP, 600)} sizes="(min-width: 1024px) 600px, 100vw" {...sanityDims(WORKSHOP, 600)} alt="Comic Strip Canvas workshop — canvas being framed" class="w-full h-full object-cover" loading="lazy" />
+          <img src={sanityImg(WORKSHOP, 600)} srcset={sanitySrcset(WORKSHOP, 600)} sizes="(min-width: 1024px) 600px, 100vw" {...sanityDims(WORKSHOP, 600)} alt="Comic Strip Canvas workshop — finished canvas being checked before dispatch" class="w-full h-full object-cover" loading="lazy" />
         </div>
       </div>
     </section>
