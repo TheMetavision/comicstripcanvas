@@ -90,6 +90,7 @@ import {
 } from './cover-text.js';
 import { pictureCaptionColours } from './cover-colours.js';
 import { barcodeMarkup, barcodeText, barcodeName, barcodeTag, isBarcodeTag, cleanB } from './barcode128.js';
+import { nameCheck, designNameFrom } from './replace-name.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg', SR = 0.065;
 
@@ -6174,11 +6175,19 @@ export function initProductBuilder() {
      titles in a catalogue this size are not distinctive enough to trust. */
   let replaceTarget = null;
   let replaceBusy = false;
+  /* A picked product whose title differs from the design's name asks once more
+     before replacing (replace-name.js). */
+  let replaceNameAsk = false, replaceNameArmed = false;
   /* The slot the next replace writes to: always Classic (see ARTWORK_STYLE_LABEL). */
   const replaceStyle = 'classic';
 
   function replaceReset() {
     replaceTarget = null;
+    replaceNameAsk = false; replaceNameArmed = false;
+    const nm = $('replaceName');
+    if (nm) { nm.hidden = true; nm.textContent = ''; }
+    const rb = $('replaceConfirm');
+    if (rb && !replaceBusy) rb.textContent = 'Replace the artwork';
     const box = $('replaceCompare');
     if (box) box.hidden = true;
     // The takeover warning belongs to one picked product, so it goes with it.
@@ -6363,6 +6372,19 @@ export function initProductBuilder() {
         : '';
       takeover.hidden = !displaces;
     }
+    /* The design's own name against the product's title: Mia Wallace's design
+       once went onto Cliff Booth this way, with nothing to say so. */
+    const named = nameCheck(designNameFrom(T && T.text), p.title);
+    replaceNameAsk = named.mismatch; replaceNameArmed = false;
+    const nm = $('replaceName');
+    if (nm) {
+      nm.textContent = named.mismatch
+        ? `This design says "${named.design}" but you are replacing "${named.product}". Check it is the right product.`
+        : '';
+      nm.hidden = !named.mismatch;
+    }
+    const rb = $('replaceConfirm');
+    if (rb) rb.textContent = 'Replace the artwork';
     $('replaceWarn').textContent = p.draft
       ? 'This product is a draft. The change is written straight to it.'
       : 'This product is published. The change goes to its draft for you to review and publish.';
@@ -6381,6 +6403,12 @@ export function initProductBuilder() {
       return;
     }
     const btn = $('replaceConfirm'), hint = $('replaceHint');
+    if (replaceNameAsk && !replaceNameArmed) {
+      replaceNameArmed = true;
+      btn.textContent = `Replace ${replaceTarget.title || 'it'} anyway`;
+      hint.textContent = 'The names differ. Press again if this really is the product to replace.';
+      return;
+    }
     replaceBusy = true; btn.disabled = true;
     const label = btn.textContent; btn.textContent = 'Replacing…';
     hint.textContent = 'Rendering the artwork…';
