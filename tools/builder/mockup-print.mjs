@@ -8,8 +8,9 @@
  *   studio design   renderFromScene through tools/builder/wrap-preview.mjs's
  *                   renderWrap (the scene re-projected onto the face and wrap,
  *                   prepareScene, resvg at 300 dpi). A cover's sides are its
- *                   burst, a strip's its border colour, an icon's the picture
- *                   carrying round the edge -- whatever the print has.
+ *                   burst, a strip's its border colour, an icon's its
+ *                   solid edgeColour (print-file.mjs solidWrapFor) -- whatever
+ *                   the print has.
  *   flat master     fitFlatMaster with the product's wrapMode ('mirror' unless
  *                   it says 'solid') and edgeColour, as order-print-file does.
  *
@@ -124,7 +125,8 @@ export async function loadStudioScene(store, sceneId, dir) {
 
 /**
  * The print file for each wrapped finish, written to `dir`.
- *   source: {route:'scene', svg, recipe, images} | {route:'master', master: Buffer, orientation, edgeColour, wrapMode}
+ *   source: {route:'scene', svg, recipe, images, edgeColour} | {route:'master', master: Buffer, orientation, edgeColour, wrapMode}
+ *   (a scene's edgeColour is the solid wrap of an icon: print-file.mjs solidWrapFor)
  * @returns {{standard: {file,width,height,wrapPx,depthPx}, gallery: {...}}}
  */
 export async function printFiles(source, { dir, origin, size = PRINT_SIZE, finishes = ['standard', 'gallery'] }) {
@@ -135,7 +137,7 @@ export async function printFiles(source, { dir, origin, size = PRINT_SIZE, finis
     let png, width, height;
     if (source.route === 'scene') {
       const { renderWrap } = await imp('tools/builder/wrap-preview.mjs');
-      ({ png, width, height } = await renderWrap({ sceneSvg: source.svg, recipe: source.recipe, images: source.images, size, finish, origin }));
+      ({ png, width, height } = await renderWrap({ sceneSvg: source.svg, recipe: source.recipe, images: source.images, size, finish, origin, edgeColour: source.edgeColour || null }));
     } else {
       const { fitFlatMaster, faceFor } = await imp('netlify/functions/_shared/print-file.mjs');
       const { WRAP } = await imp('netlify/functions/_shared/print-geometry.mjs');

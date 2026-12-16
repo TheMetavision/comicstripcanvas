@@ -108,6 +108,7 @@ for (const c of CASES) {
       const { png, width, height } = await renderFromScene({
         sceneSvg: recipe.svg, recipe, template: c.template, face, finish,
         prepare, rasterise, origin: '', imageFor,
+        edgeColour: '#e6007e',   // an icon's solid wrap (print-file.mjs solidWrapFor); a cover ignores it
       });
       const ms = Date.now() - t0;
 

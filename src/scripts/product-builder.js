@@ -66,6 +66,7 @@ import {
   cutoutClipRect, faceBox, iconSafeRect,
 } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { customiseCutout } from './customise-variant.js';
+import { coloursFromImage } from './edge-colour.js';
 import { hiddenControls } from './builder-locks.js';
 /* Default placement of a cut-out, for the studio's batch hook only. Pure
    arithmetic -- see the header of subject-fit.js for where its targets came
@@ -514,6 +515,15 @@ export function initProductBuilder() {
      reads these, which is why they live out here with the rest of the state. */
   let customiseReady = false, customiseError = null, customiseScene = null;
   let artworkFailed = false;
+  /* An icon's canvas wrap: one flat colour, so the whole picture stays on the
+     front (edge-colour.js). Picked from the picture as it lands; the customer
+     may choose another of the picture's colours (wrapChoices). In customise
+     mode it is the product's own edgeColour -- the colour its mockups were made
+     with -- and is not offered for change (wrapLocked). The colour is a rect
+     in the scene, so the proof and the print carry it by construction. */
+  let wrapColour = null, wrapChoices = [], wrapLocked = false;
+  const WRAP_FALLBACK = '#FFFFFF';
+  const iconTK = () => /^icon-/.test(TK || '');
 
   const sw = $('switch');
   /* No style switcher when the style is not the customer's to change: a
@@ -999,10 +1009,22 @@ export function initProductBuilder() {
          the preview composited it locally. */
     }
     if (T.page) svg.appendChild(mk('rect', { x: T.page.x, y: T.page.y, width: T.page.w, height: T.page.h, fill: '#fff', stroke: '#000', 'stroke-width': 13 }));
+    /* An icon on a canvas: the wrap is a flat colour and the picture stops at
+       the face, rather than the picture being scaled up to cover the wrap too
+       (which lost up to 40% of it round the sides). */
+    const solidWrap = iconTK() && (ex > 0 || ey > 0);
+    nodes.wrapRect = null;
+    if (solidWrap) {
+      nodes.wrapRect = mk('rect', {
+        x: -ex, y: -ey, width: c.width + 2 * ex, height: c.height + 2 * ey,
+        fill: wrapColour || WRAP_FALLBACK, 'data-role': 'wrap-colour',
+      });
+      svg.appendChild(nodes.wrapRect);
+    }
 
     const EP = T.panels.map((p) => {
       const covers = p.x <= 0 && p.y <= 0 && p.width >= c.width && p.height >= c.height;
-      return (covers && (ex > 0 || ey > 0))
+      return (covers && (ex > 0 || ey > 0) && !solidWrap)
         ? { ...p, x: -ex, y: -ey, width: c.width + 2 * ex, height: c.height + 2 * ey } : p;
     });
     EP.forEach((p, i) => {
@@ -2946,6 +2968,7 @@ export function initProductBuilder() {
         try { URL.revokeObjectURL(old); } catch (e) { /* already gone */ }
       }
       layout(id);                      // recomputes s.dpi from the styled pixels
+      wrapFromImage(probe);            // the edge colour comes from what is printed
       /* The styled picture on the full-bleed cover: placed and coloured again. */
       if (pictureCover(id) && !CUSTOMISE && !ADMIN) { coverHints = null; autoPlaceCover(); }
       drawSlotFlag(id);
@@ -3609,7 +3632,7 @@ export function initProductBuilder() {
       if (n.plate) n.plate.setAttribute('opacity', 0);
       layout(id);
       if ((MODE === 'studio' && classicBleed(id)) || (pictureCover(id) && !CUSTOMISE && !ADMIN)) { coverHints = null; autoPlaceCover(); }
-      select(id); refresh(); palette(probe);
+      select(id); refresh(); palette(probe); wrapFromImage(probe);
       /* One step for "a photograph went in", taken against how the design
          looked before it did. */
       commit(`photo:${id}`, beforePhoto);
@@ -3971,6 +3994,7 @@ export function initProductBuilder() {
       sizeKey: T.size ? T.size.key : null,
       cutoutClip: { ...cutoutClip },
       bg,
+      wrapColour,
       artColours: Array.isArray(artColours) ? artColours.slice() : null,
       logo: T.logo ? {
         href: T.logo.href || null, custom: T.logo.custom || null,
@@ -4035,6 +4059,7 @@ export function initProductBuilder() {
       }
       cutoutClip = normaliseCutoutClip(snap.cutoutClip) || cutoutClip;
       if (snap.artColours) artColours = snap.artColours.slice();
+      if (!wrapLocked && snap.wrapColour !== undefined) setWrapColour(snap.wrapColour);
       if (snap.logo && T.logo) {
         if (snap.logo.href) T.logo.href = snap.logo.href;
         T.logo.custom = snap.logo.custom;
@@ -4994,6 +5019,7 @@ export function initProductBuilder() {
     });
     $('logoBox').hidden = HIDDEN.logo || !T.logo;   // the stamp is locked in customise mode
     if (T.logo) $('logoFill').checked = !!T.logo.fillPlate;
+    drawWrapSwatches();
     const solid = T.bg && T.bg.type === 'colour', tintable = T.bg && T.bg.tintable;
     $('colourBox').hidden = !(solid || tintable);
     $('colourSolid').hidden = !solid; $('colourTint').hidden = !tintable;
@@ -5137,6 +5163,43 @@ export function initProductBuilder() {
     if (opaque / (SAMPLE_W * SAMPLE_H) < SAMPLE_MIN_OPAQUE) return null;
     return Object.entries(bins).sort((a, b) => b[1] - a[1]).slice(0, want)
       .map(([k]) => '#' + k.split(',').map((v) => (+v).toString(16).padStart(2, '0')).join(''));
+  }
+
+  /* ---------- an icon's canvas edge colour ---------- */
+  function setWrapColour(hex) {
+    wrapColour = hex;
+    if (nodes.wrapRect) nodes.wrapRect.setAttribute('fill', hex || WRAP_FALLBACK);
+    drawWrapSwatches();
+  }
+  /** Take the edge colours from the picture that has just landed (styled, on a customer build). */
+  function wrapFromImage(imgEl) {
+    if (!iconTK() || wrapLocked || !imgEl) return;
+    const got = coloursFromImage(imgEl, 4);
+    if (!got) return;
+    wrapChoices = got;
+    setWrapColour(got[0]);
+  }
+  function drawWrapSwatches() {
+    const box = $('wrapBox'), list = $('wrapSwatches');
+    if (!box || !list) return;
+    const show = !!T && iconTK() && wrapIn() > 0 && !wrapLocked && !HIDDEN.wrap;
+    box.hidden = !show;
+    if (!show) return;
+    list.innerHTML = '';
+    wrapChoices.forEach((hex) => {
+      const b = document.createElement('button'); b.className = 'b-sw'; b.style.background = hex; b.title = hex;
+      b.setAttribute('aria-pressed', String(hex.toLowerCase() === (wrapColour || '').toLowerCase()));
+      b.addEventListener('click', () => {
+        const before = snapshot();
+        setWrapColour(hex);
+        commit('wrap-colour', before);
+      });
+      list.appendChild(b);
+    });
+    const hint = $('wrapHint');
+    if (hint) hint.textContent = wrapChoices.length
+      ? 'The sides of your canvas are one colour from your picture, so the whole picture stays on the front.'
+      : 'Add your photo and the canvas sides take a colour from it.';
   }
 
   function palette(imgEl) {
@@ -5388,6 +5451,9 @@ export function initProductBuilder() {
          Its absence on every other design is what keeps those scenes on the
          path that touches nothing. */
       ...(bleeds(CUTOUT_PANEL_OF_COVER) ? { cutoutClip: { ...cutoutClip } } : {}),
+      /* An icon's flat wrap colour. The scene's rect is what prints; this is
+         the record of it (and what studio-save copies to product.edgeColour). */
+      ...(iconTK() ? { wrapColour: wrapColour || null } : {}),
       background: T.bg && T.bg.type === 'colour' ? { colour: bg } : T.bg ? { artColours: artColours.slice() } : null,
       panels: T.panels.map((p) => {
         const s = state.get(p.id);
@@ -6703,6 +6769,8 @@ export function initProductBuilder() {
       return;
     }
     customiseScene = data;
+    /* The product's own edge colour: the one its mockups show. */
+    if (/^#[0-9a-fA-F]{6}$/.test(data.edgeColour || '')) { wrapColour = data.edgeColour; wrapLocked = true; }
 
     const key = VARIANTS[data.template] ? data.template
       : (TEMPLATES[data.template] ? data.template : null);
@@ -6715,6 +6783,12 @@ export function initProductBuilder() {
     load(key);
     applyRecipe(data.recipe || {});
     await Promise.all(Object.entries(data.panels || {}).map(([panel, src]) => fillLocked(panel, src)));
+    /* A product with no edge colour yet (a design newer than its colour pick):
+       take one from its own artwork, so the proof at least shows a real side. */
+    if (iconTK() && !wrapLocked) {
+      const art = state.get(T.panels[0] && T.panels[0].id);
+      if (art && art.el) wrapFromImage(art.el);
+    }
 
     /* Now that the panels hold the shop's artwork, let the SCENE say whether
        that artwork is a cut-out and where it stops. Done after fillLocked
@@ -6765,6 +6839,10 @@ export function initProductBuilder() {
          is what their builder has always done. */
       const savedClip = normaliseCutoutClip(r.cutoutClip);
       if (savedClip) cutoutClip = savedClip;
+      if (!wrapLocked && /^#[0-9a-fA-F]{6}$/.test(r.wrapColour || '')) {
+        wrapColour = r.wrapColour;
+        if (!wrapChoices.includes(wrapColour)) wrapChoices = [wrapColour, ...wrapChoices];
+      }
       buildSizes();
       sizeBoard();
       svg.setAttribute('viewBox', viewBoxApplied());

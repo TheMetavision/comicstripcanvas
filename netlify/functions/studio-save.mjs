@@ -343,6 +343,14 @@ export default async (req) => {
       prevPrintFileAssetId: prevPrintFile,
     };
 
+    /* An icon's flat canvas edge: the colour the studio showed becomes the
+       product's edgeColour when it has none, so the mockups and every order's
+       print file use it (print-file.mjs solidWrapFor). Never overwrites one
+       already chosen -- that is set by eye in the Studio or by
+       tools/mockup/pick-edge-colours.py. */
+    const edge = /^icon-/.test(recipe.template || '') && /^#[0-9a-fA-F]{6}$/.test(recipe.wrapColour || '')
+      ? recipe.wrapColour.toLowerCase() : null;
+
     let docId, wrote;
     if (replacing) {
       /* A published product with no draft yet needs the draft created from it
@@ -374,6 +382,7 @@ export default async (req) => {
            picture and strands the new one. The Studio shows a banner for as
            long as this is set; the renderer clears it on attach. */
         .set({ renderStartedAt: new Date().toISOString() })
+        .setIfMissing(edge && style !== FULL_BLEED ? { edgeColour: edge } : {})
         .commit();
       wrote = target.needsDraftFrom ? 'created a draft from the published product'
         : (target.wasPublished ? 'updated the existing draft of a published product'
@@ -393,6 +402,7 @@ export default async (req) => {
         images: [],
         artworkHistory: [entry],
         renderStartedAt: new Date().toISOString(),
+        ...(edge ? { edgeColour: edge } : {}),
       });
       wrote = 'created a new draft product';
     }

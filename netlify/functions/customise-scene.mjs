@@ -67,7 +67,7 @@ const notFound = (why) => {
 
 /** Which scene id each style was rendered from, and what it costs to customise. */
 const PRODUCT_QUERY = `*[_type == "product" && _id == $id][0]{
-  _id, title, "slug": slug.current, category, customiseFee,
+  _id, title, "slug": slug.current, category, customiseFee, edgeColour,
   classicSceneId,
   "fullBleedSceneId": fullBleed.sceneId
 }`;
@@ -162,6 +162,9 @@ export default async (req) => {
          through the same function, so what the basket shows and what the card
          is charged come from one rule. */
       customiseFee: resolveCustomiseFee(product.customiseFee).pence,
+      /* An icon's flat canvas edge -- the colour its mockups show -- so a
+         customised one prints with the same sides (product-builder.js). */
+      edgeColour: /^#[0-9a-fA-F]{6}$/.test(product.edgeColour || '') ? product.edgeColour : null,
     });
   } catch (err) {
     console.error(`customise-scene: ${productId} (${style}) failed:`, err.message);

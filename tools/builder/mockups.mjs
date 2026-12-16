@@ -22,7 +22,7 @@
  * The canvas shots are made from the product's PRINT FILE (mockup-print.mjs):
  * the face is the print's face, and each visible side is the band of the print's
  * wrap next to the fold, as deep as the bar -- so a cover's side is its burst, a
- * strip's its border colour, an icon's the picture carrying round. A studio
+ * strip's its border colour, an icon's its solid edgeColour. A studio
  * design is rendered through renderFromScene (wrap-preview's renderWrap); a
  * product with no scene through fitFlatMaster from its print master, or, when it
  * has no master either, from its listing image (reported as such). Nothing picks
@@ -195,7 +195,7 @@ export async function printsFor(plan, dir, deps) {
   if (route.route === 'scene') {
     const boxes = await captionBoxesOnSides({ svg: scene.svg, recipe: scene.recipe });
     if (!boxes.ok) return { problem: `a caption box would show on a side: ${boxes.reason || JSON.stringify(boxes.outside)}`, boxes };
-    const prints = await deps.makePrints({ route: 'scene', ...scene }, { dir: work, origin: await deps.origin() });
+    const prints = await deps.makePrints({ route: 'scene', ...scene, edgeColour: plan.edgeColour }, { dir: work, origin: await deps.origin() });
     return { route: 'scene', prints, boxes };
   }
   const url = route.masterUrl || `${cdnUrl(plan.listing)}`;

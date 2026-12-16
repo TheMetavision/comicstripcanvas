@@ -77,6 +77,45 @@ if (!fs.existsSync(path.join(DIST, 'fonts'))) {
   } finally { await server.close(); }
 }
 
+say('\n2b. an icon: the face is the whole picture and the wrap is one flat colour');
+if (!fs.existsSync(path.join(DIST, 'fonts'))) {
+  fail++; say('  FAIL  no build — run npm run build (the renderer loads the fonts from dist/)');
+} else {
+  /* An icon panel stretched to cover the page, the way the builder saves one:
+     blue picture on the face, red where the picture used to carry round. */
+  const canvas = { width: 4000, height: 6000 };
+  const saved = geom(canvas, { w: 16, h: 24 }, FIT['icon-portrait'], 0);
+  const scene = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBoxFor(canvas, saved)}" width="4000" height="6000">
+    <rect x="-3000" y="-3000" width="10000" height="12000" fill="#ff0000"/>
+    <rect x="0" y="0" width="4000" height="6000" fill="#0000ff"/>
+    <image href="{{IMAGE:art}}" x="1700" y="2700" width="600" height="600"/></svg>`;
+  const recipe = { template: 'icon-portrait', canvas, panels: [{ id: 'art', image: 'a.png' }],
+    output: { format: 'poster', sizeKey: 'large', faceInches: [16, 24], wrapInches: 0, fileInches: [16, 24] } };
+  const art = path.join(TMP, 'i.png');
+  await sharp({ create: { width: 60, height: 60, channels: 3, background: '#ffff00' } }).png().toFile(art);
+  const server = await startServer({ mode: 'stub' });
+  try {
+    let refused = null;
+    try { await renderWrap({ sceneSvg: scene, recipe, images: { art }, size: 'small', finish: 'gallery', origin: server.origin }); }
+    catch (e) { refused = e.message; }
+    ok(/no edge colour/.test(refused || ''), 'an icon with no edge colour is refused rather than guessed', refused || 'rendered');
+
+    const r = await renderWrap({ sceneSvg: scene, recipe, images: { art }, size: 'small', finish: 'gallery', origin: server.origin, edgeColour: '#00aa55' });
+    ok(r.width === 3900 && r.height === 5100 && readDpi(r.png) === 300, 'Small gallery icon: still 13 x 17 in at 300 dpi', `${r.width}x${r.height}, ${readDpi(r.png)} dpi`);
+    const { data, info } = await sharp(r.png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const at = (x, y) => { const i = (y * info.width + x) * 3; return [data[i], data[i + 1], data[i + 2]]; };
+    const is = (px, rgb) => px.every((v, i) => Math.abs(v - rgb[i]) < 6);
+    const f = foldLines(r);
+    ok(is(at(Math.round(f.left / 2), 2550), [0, 170, 85]) && is(at(1950, 20), [0, 170, 85]) && is(at(r.width - 5, r.height - 5), [0, 170, 85]),
+      'every side and corner of the wrap is the edge colour, none of the picture', `${at(Math.round(f.left / 2), 2550)} / ${at(1950, 20)}`);
+    ok(is(at(f.left + 3, 2550), [0, 0, 255]) && is(at(f.right - 4, 2550), [0, 0, 255]) && is(at(1950, f.top + 3), [0, 0, 255]),
+      'the face runs to the fold: the canvas fills it exactly, not scaled up by the wrap', `${at(f.left + 3, 2550)}`);
+    ok(is(at(1950, 2550), [255, 255, 0]), 'the artwork sits where the poster has it (centre of the face)', String(at(1950, 2550)));
+    const poster = await renderWrap({ sceneSvg: scene, recipe, images: { art }, size: 'small', finish: 'poster', origin: server.origin });
+    ok(poster.width === 2400 && poster.height === 3600, 'a poster icon needs no colour and has no wrap', `${poster.width}x${poster.height}`);
+  } finally { await server.close(); }
+}
+
 say('\n3. the masthead stops at the front face: Small gallery wrap shows burst on the sides and top');
 if (!fs.existsSync(path.join(DIST, 'fonts'))) {
   fail++; say('  FAIL  no build — run npm run build');

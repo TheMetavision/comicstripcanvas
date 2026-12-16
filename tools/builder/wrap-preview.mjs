@@ -103,7 +103,7 @@ export async function previewJpg(png, { width, height, wrapInches }, { sharpFn =
  * The print file for a scene at a size and finish, through renderFromScene.
  * origin serves the template parts and fonts (compose's stub server over dist/).
  */
-export async function renderWrap({ sceneSvg, recipe, images, size = 'small', finish = 'gallery', origin }) {
+export async function renderWrap({ sceneSvg, recipe, images, size = 'small', finish = 'gallery', origin, edgeColour = null }) {
   const { renderFromScene, faceFor } = await import(pathToFileURL(path.join(REPO, 'netlify/functions/_shared/print-file.mjs')).href);
   const { prepareScene, rasterise } = await import(pathToFileURL(path.join(REPO, 'netlify/functions/_shared/render.mjs')).href);
   const { dataUri } = await import(pathToFileURL(path.join(REPO, 'netlify/functions/_shared/scene.mjs')).href);
@@ -113,7 +113,7 @@ export async function renderWrap({ sceneSvg, recipe, images, size = 'small', fin
   const c = recipe.canvas || {};
   const face = faceFor(size, c.width > c.height ? 'landscape' : 'portrait');
   const out = await renderFromScene({
-    sceneSvg, recipe, template: recipe.template, face, finish,
+    sceneSvg, recipe, template: recipe.template, face, finish, edgeColour,
     prepare: prepareScene, rasterise, origin,
     imageFor: async (panelId) => {
       const file = images[panelId];

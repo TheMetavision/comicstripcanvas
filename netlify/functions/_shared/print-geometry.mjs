@@ -194,8 +194,10 @@ export function cutoutClipRect(canvas, g, clip) {
  */
 /* ───────────────────── an icon's caption boxes stay on the face ─────────────
  *
- * The icon's picture runs round the sides of a canvas; its two caption boxes
- * (the quote and the attribution) must not. They are kept ICON_SAFE_MM inside
+ * A stock icon's canvas wrap is now one flat colour (print-file.mjs
+ * solidWrapFor), so nothing of the scene prints on the sides; a customer-built
+ * icon's picture still runs round them. Either way its two caption boxes (the
+ * quote and the attribution) must not. They are kept ICON_SAFE_MM inside
  * the front face, always: a box that reaches the fold reads as a mistake, and
  * the stretch round a frame moves the fold by a millimetre or two either way.
  * 5 mm is clear of that and of the 3 mm the masthead bleeds past the fold

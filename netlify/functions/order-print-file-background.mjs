@@ -153,7 +153,10 @@ export default async (req) => {
     }
     const masterUrl = styleOr(style) === FULL_BLEED ? product.fullBleedPrintUrl : product.printUrl;
     const masterId = styleOr(style) === FULL_BLEED ? product.fullBleedAssetId : product.printAssetId;
-    const source = sourceId({ sceneRev, masterAssetId: masterId });
+    /* The edge colour changes an icon's bytes, so it is part of what the file is
+       made from: re-colouring a product must not serve the old cached print. */
+    const source = sourceId({ sceneRev, masterAssetId: masterId })
+      + (product.edgeColour ? `-${String(product.edgeColour).replace('#', '')}` : '');
 
     const key = printKeyFor({ orderId, lineKey, sizeKey, finish, style, source });
     const already = await prints.getMetadata(key).catch(() => null);
@@ -178,6 +181,8 @@ export default async (req) => {
         template: (sceneJson.recipe || sceneJson).template,
         face,
         finish,
+        /* An icon's solid wrap: the same colour its mockups were made with. */
+        edgeColour: product.edgeColour || null,
         prepare: prepareScene,
         rasterise,
         origin,

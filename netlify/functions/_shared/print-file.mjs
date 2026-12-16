@@ -32,6 +32,28 @@ import sharp from 'sharp';
 import { DPI, geom, printPixels, reprojectScene, wrapInchesFor, FIT } from './print-geometry.mjs';
 import { sizeWH } from './sizes.mjs';
 
+/* ───────────────────────── an icon's wrap is a solid colour ─────────────────
+ *
+ * An icon used to carry its picture round the sides: the panel was stretched to
+ * cover the face AND the wrap, so on a canvas the picture was scaled up by the
+ * wrap and the front face showed less of it -- on a gallery wrap at 8x12 only
+ * about 62% of its width. Heads and raised fists went round the frame.
+ *
+ * Now the face is rendered exactly as the poster is (the whole picture, wrap 0)
+ * and the wrap is added outside it as one flat colour: the product's
+ * `edgeColour`, picked from the design's own colours (tools/mockup/
+ * pick-edge-colours.py) and editable in the Studio. Both the mockups
+ * (mockup-print -> wrap-preview -> here) and an order's print file
+ * (order-print-file -> here) come through this one function with the same
+ * colour, so the side in the mockup is the side that is printed.
+ *
+ * No colour is a refusal, not a guess: a guessed colour made at order time
+ * could differ from the one the customer saw in the mockup.
+ */
+export const SOLID_WRAP_TEMPLATES = Object.freeze(['icon-portrait', 'icon-landscape']);
+export const solidWrapFor = (template) => SOLID_WRAP_TEMPLATES.includes(template);
+export const isEdgeHex = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
+
 /** The face a line was bought at, in inches, the way up the artwork is. */
 export function faceFor(sizeKey, orientation) {
   const wh = sizeWH(sizeKey, orientation);
@@ -128,7 +150,7 @@ export async function fitFlatMaster({
  * Same reason scene.mjs exists apart from render.mjs.
  */
 export async function renderFromScene({
-  sceneSvg, recipe, template, face, finish, prepare, rasterise, origin, imageFor,
+  sceneSvg, recipe, template, face, finish, prepare, rasterise, origin, imageFor, edgeColour = null,
 }) {
   const canvas = recipe?.canvas;
   if (!canvas) throw new Error('renderFromScene: the recipe has no canvas');
@@ -142,7 +164,14 @@ export async function renderFromScene({
   const from = geom(canvas, { w: savedFace[0], h: savedFace[1] }, fit,
     recipe.output.wrapInches || 0);
   const wrapInches = wrapInchesFor(finish);
-  const to = geom(canvas, face, fit, wrapInches);
+  /* A solid-wrap template draws only its face; the wrap is added afterwards. */
+  const solid = solidWrapFor(template) && wrapInches > 0;
+  if (solid && !isEdgeHex(edgeColour)) {
+    throw new Error('renderFromScene: an icon is printed with a solid-colour wrap and this product '
+      + 'has no edge colour -- set "Canvas edge colour" on the product (tools/mockup/pick-edge-colours.py)');
+  }
+  const drawnWrap = solid ? 0 : wrapInches;
+  const to = geom(canvas, face, fit, drawnWrap);
 
   const { svg: moved, changed } = reprojectScene(sceneSvg, canvas, from, to);
 
@@ -155,7 +184,7 @@ export async function renderFromScene({
     output: {
       ...recipe.output,
       faceInches: [face.w, face.h],
-      wrapInches,
+      wrapInches: drawnWrap,
       fileInches: to.fileInches,
     },
   };
@@ -188,8 +217,20 @@ export async function renderFromScene({
       png = await sharp(png).resize(px.width, px.height, { fit: 'fill' }).png().toBuffer();
     }
 
+    let { width, height } = px;
+    let fileInches = to.fileInches;
+    if (solid) {
+      const w = Math.round(wrapInches * DPI);
+      png = await sharp(png)
+        .extend({ top: w, bottom: w, left: w, right: w, background: edgeColour })
+        .png().toBuffer();
+      width += 2 * w; height += 2 * w;
+      fileInches = [face.w + 2 * wrapInches, face.h + 2 * wrapInches];
+      changed.push(`solid wrap ${edgeColour}`);
+    }
+
     png = await stampDpi(png);
-    return { png, width: px.width, height: px.height, changed, fileInches: to.fileInches };
+    return { png, width, height, changed, fileInches };
   } finally {
     if (prepared.cleanup) await prepared.cleanup();
   }
