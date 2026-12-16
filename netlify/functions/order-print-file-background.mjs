@@ -3,7 +3,7 @@ import { getStore } from '@netlify/blobs';
 import { prepareScene, rasterise, memoryNote } from './_shared/render.mjs';
 import { STUDIO_STORE } from './_shared/studio-uploads.mjs';
 import { sceneKey, legacySceneKey, artKey, styleOr, FULL_BLEED } from './_shared/artwork-styles.mjs';
-import { faceFor, renderFromScene, fitFlatMaster, readDpi } from './_shared/print-file.mjs';
+import { faceFor, renderFromScene, fitFlatMaster, readDpi, flatMasterWrapMode } from './_shared/print-file.mjs';
 import { dataUri } from './_shared/scene.mjs';
 import {
   PRINT_STORE, keysFromLine, printKeyFor, sourceId, downloadName,
@@ -38,7 +38,7 @@ const sanity = createClient({
 });
 
 const PRODUCT_FIELDS = `{
-  _id, title, "slug": slug.current, edgeColour,
+  _id, title, "slug": slug.current, category, edgeColour,
   classicSceneId, "fbSceneId": fullBleed.sceneId,
   "printUrl": printFile.asset->url, "printAssetId": printFile.asset->_id,
   "fullBleedPrintUrl": fullBleed.printFile.asset->url,
@@ -204,7 +204,9 @@ export default async (req) => {
         face,
         wrapInches: finish === 'standard' ? 1.5 : finish === 'gallery' ? 2.5 : 0,
         edgeColour: product.edgeColour || null,
-        wrapMode: 'mirror',
+        /* An icon keeps its solid edge colour even on this fallback, so the
+           printed side still matches its mockups. */
+        wrapMode: flatMasterWrapMode(product),
       });
       ({ png, width, height } = out);
       if (out.padded) {

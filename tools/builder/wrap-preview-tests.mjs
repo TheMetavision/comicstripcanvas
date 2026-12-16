@@ -12,7 +12,7 @@ import { foldLines, artFromRunLogs, renderWrap, previewJpg, main } from './wrap-
 import { REPO, DIST, startServer } from './compose.mjs';
 import { geom, viewBoxFor, FIT, foldBleedUnits } from '../../netlify/functions/_shared/print-geometry.mjs';
 import { barMarkup, barPolygons, panelExtensionMarkup, foldClipMarkup, PANEL_EXTENSION, COVER_CANVAS } from '../../src/scripts/cover-layout.js';
-import { readDpi } from '../../netlify/functions/_shared/print-file.mjs';
+import { readDpi, fitFlatMaster, flatMasterWrapMode } from '../../netlify/functions/_shared/print-file.mjs';
 
 const sharp = createRequire(path.join(REPO, 'package.json'))('sharp');
 let pass = 0, fail = 0;
@@ -114,6 +114,21 @@ if (!fs.existsSync(path.join(DIST, 'fonts'))) {
     const poster = await renderWrap({ sceneSvg: scene, recipe, images: { art }, size: 'small', finish: 'poster', origin: server.origin });
     ok(poster.width === 2400 && poster.height === 3600, 'a poster icon needs no colour and has no wrap', `${poster.width}x${poster.height}`);
   } finally { await server.close(); }
+}
+
+say('\n2c. the flat-master fallback: an icon still gets its solid edge colour');
+{
+  ok(flatMasterWrapMode({ category: 'comic-book-icons', edgeColour: '#e6007e' }) === 'solid', 'an icon with an edge colour: solid');
+  ok(flatMasterWrapMode({ category: 'comic-book-icons', edgeColour: null }) === 'mirror', 'an icon with no edge colour: mirror (nothing to fill with)');
+  ok(flatMasterWrapMode({ category: 'comic-book-covers', edgeColour: '#e6007e' }) === 'mirror', 'a cover keeps the mirrored edge');
+  const master = await sharp({ create: { width: 800, height: 1200, channels: 3, background: '#0000ff' } }).png().toBuffer();
+  const out = await fitFlatMaster({ master, face: { w: 8, h: 12 }, wrapInches: 2.5, edgeColour: '#e6007e', wrapMode: flatMasterWrapMode({ category: 'comic-book-icons', edgeColour: '#e6007e' }) });
+  const { data, info } = await sharp(out.png).raw().toBuffer({ resolveWithObject: true });
+  const px = (x, y) => { const i = (y * info.width + x) * info.channels; return [data[i], data[i + 1], data[i + 2]]; };
+  const side = px(10, Math.round(info.height / 2)), front = px(Math.round(info.width / 2), Math.round(info.height / 2));
+  ok(side[0] > 200 && side[1] < 40 && side[2] > 90 && side[2] < 160, 'the side is the edge colour, not mirrored picture', side.join(','));
+  ok(front[2] > 200 && front[0] < 40, 'the front is the picture', front.join(','));
+  ok(out.width === Math.round(8 * 300) + 2 * Math.round(2.5 * 300), 'width is face plus two gallery wraps', String(out.width));
 }
 
 say('\n3. the masthead stops at the front face: Small gallery wrap shows burst on the sides and top');

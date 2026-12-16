@@ -54,6 +54,15 @@ export const SOLID_WRAP_TEMPLATES = Object.freeze(['icon-portrait', 'icon-landsc
 export const solidWrapFor = (template) => SOLID_WRAP_TEMPLATES.includes(template);
 export const isEdgeHex = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
 
+/**
+ * The wrap for the flat-master fallback (an order whose saved scene is not in
+ * the store). An icon with an edge colour gets the same solid band the scene
+ * route and its mockups give it; everything else keeps the mirrored edge.
+ */
+export const ICON_CATEGORY = 'comic-book-icons';
+export const flatMasterWrapMode = ({ category, edgeColour }) =>
+  category === ICON_CATEGORY && isEdgeHex(edgeColour) ? 'solid' : 'mirror';
+
 /** The face a line was bought at, in inches, the way up the artwork is. */
 export function faceFor(sizeKey, orientation) {
   const wh = sizeWH(sizeKey, orientation);
