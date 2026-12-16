@@ -1285,3 +1285,30 @@ export function resolveSceneImages({ svg, recipe, keyPath, panelSource = new Map
   if (problems.length) throw new Error(`refused — images do not resolve: ${problems.join('; ')}`);
   return out;
 }
+
+/* ------------------------------------------------------- doubtful faces */
+
+/**
+ * The face finder (face.py, YuNet) can miss a heavily inked face and settle on
+ * a "face" in the hair or a pattern instead, and the layout then zooms the art
+ * to fill the cover with it. Jules Winnfield, December 2026: a 72 px hit at
+ * score 0.62 in a 3600 px picture, zoomed 2.8x onto his hair. Real cover faces
+ * that day: 19-58% of the picture height, scores 0.91 and up.
+ * A face below either limit is set aside, so the row lands on the no-face
+ * path and gets flagged for placement instead of being zoomed onto nothing.
+ */
+export const FACE_MIN = Object.freeze({ heightFrac: 0.06, score: 0.75 });
+
+/** @returns {{ detected: object|null, dropped: object[] }} */
+export function plausibleFaces(detected, imageHeight = null) {
+  if (!detected || !Array.isArray(detected.faces) || !detected.faces.length) return { detected, dropped: [] };
+  const H = imageHeight || detected.height || null;
+  const keep = [], dropped = [];
+  for (const f of detected.faces) {
+    const unsure = typeof f.score === 'number' && f.score < FACE_MIN.score;
+    const tiny = H && typeof f.h === 'number' && f.h / H < FACE_MIN.heightFrac;
+    (unsure || tiny ? dropped : keep).push(f);
+  }
+  if (!dropped.length) return { detected, dropped };
+  return { detected: { ...detected, face: keep[0] || null, faces: keep }, dropped };
+}

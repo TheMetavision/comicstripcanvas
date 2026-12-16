@@ -67,7 +67,7 @@ import {
   KINDS, kindOf, readKindSheet, titleOf, iconTemplateFor, resolveIconArt, iconText, iconColours,
   ICON_DEFAULTS, planIconPlacement, faceSet, smallText, parseBoxColour, artworkColours, strongestHue,
   sniffImage, dropName, resolveSceneImages,
-  coverBleedTarget, cutEdges, bleedShortfall,
+  coverBleedTarget, cutEdges, bleedShortfall, plausibleFaces,
 } from './compose-lib.mjs';
 import { WRAP, ICON_SAFE_MM } from '../../netlify/functions/_shared/print-geometry.mjs';
 import {
@@ -298,7 +298,21 @@ export function detectFace(file, { spawn = require('node:child_process').spawnSy
   const line = String(r.stdout).trim().split('\n').pop();
   const out = JSON.parse(line);
   if (out.error) throw new Error(`face detection: ${out.error}`);
-  return { face: out.faces[0] || null, faces: out.faces };
+  return { face: out.faces[0] || null, faces: out.faces, width: out.width, height: out.height };
+}
+
+/** Set aside faces too small or too unsure to be the subject's (see plausibleFaces), and say so. */
+function screenFaces(detected, rec, log, slug) {
+  const { detected: d, dropped } = plausibleFaces(detected);
+  if (dropped.length) {
+    const what = dropped.map((f) => `${Math.round(f.h)} px high, score ${(+f.score).toFixed(2)}`).join('; ');
+    const note = `ignored ${dropped.length === 1 ? 'a doubtful face' : dropped.length + ' doubtful faces'} (${what}): `
+      + `too small or too unsure to be the subject's${d && d.faces.length ? '' : ' - no face left, check placement'}`;
+    rec.notes = [...(rec.notes || []), note];
+    rec.facesIgnored = dropped.length;
+    log(`  WARNING ${slug}: ${note}`);
+  }
+  return d;
 }
 
 /* ------------------------------------------------------------- colours */
@@ -908,7 +922,7 @@ export async function main(argv, {
           iconArtColours = wantsArt ? await readArtworkColours(iconArt.path) : null;
           iconCols = iconColours(row, slug, iconArtColours);
           overrides = parseOverrides(row);
-          detected = Object.keys(overrides).length ? null : findFace(iconArt.path);
+          detected = Object.keys(overrides).length ? null : screenFaces(findFace(iconArt.path), rec, log, slug);
           rec.files = [iconArt.file];
           rec.art = iconArt.path;
           rec.template = iconTemplate;
@@ -929,7 +943,7 @@ export async function main(argv, {
           barcode = barcodeFor(row, slug);
           /* Always: an art override still needs the faces, to keep the
              furniture off them. */
-          detected = findFace(FULL ? art.picturePath : art.cutoutPath);
+          detected = screenFaces(findFace(FULL ? art.picturePath : art.cutoutPath), rec, log, slug);
           rec.files = art.files;
           rec.cutout = FULL ? null : art.cutoutPath;
           if (FULL) { rec.picture = art.picturePath; rec.template = 'cover-fullbleed'; }
