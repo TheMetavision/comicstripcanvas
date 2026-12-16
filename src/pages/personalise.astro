@@ -22,7 +22,8 @@ const STYLE_DEFS = [
     label: 'Comic Book Cover',
     desc: 'You as the star of a bold, vintage-style comic book cover: we cut your subject out '
       + 'of your photo and set them against a comic burst background.',
-    img: 'https://cdn.sanity.io/images/lwbwahym/production/b87d7024c3a4476cfdd98b94f9fb0d0a24d18fbb-2528x1696.jpg',
+    img: 'https://cdn.sanity.io/images/lwbwahym/production/f0418c72e1dee00719c04beb56c514fcd44003bc-2000x1344.jpg',
+    pos: 'object-top',
     accent: 'text-comic-yellow',
     hover: 'hover:border-comic-yellow',
   },
@@ -30,7 +31,7 @@ const STYLE_DEFS = [
     slug: 'personalised-icons',
     label: 'Comic Book Icon',
     desc: 'Your portrait transformed into a striking pop-art graphic icon.',
-    img: 'https://cdn.sanity.io/images/lwbwahym/production/6bac4d77266bbfc3269f5b09055bec657b379fdd-2528x1696.jpg',
+    img: 'https://cdn.sanity.io/images/lwbwahym/production/7ee8010170daba53c2111db3bebe680faed94884-2000x1344.jpg',
     accent: 'text-comic-cyan',
     hover: 'hover:border-comic-cyan',
   },
@@ -38,7 +39,7 @@ const STYLE_DEFS = [
     slug: 'personalised-strips',
     label: 'Comic Book Strip',
     desc: 'Your story told across multiple panels in classic comic strip style.',
-    img: 'https://cdn.sanity.io/images/lwbwahym/production/4b46e5afa64281efd81c1099491db0ffebe9535a-2528x1696.jpg',
+    img: 'https://cdn.sanity.io/images/lwbwahym/production/0af6a876a53d9b8896b9b6f345656cd66004284d-2000x1344.jpg',
     accent: 'text-comic-red',
     hover: 'hover:border-comic-red',
   },
@@ -107,7 +108,7 @@ const STYLES = STYLE_DEFS.map((style) => {
               sizes="(min-width: 1280px) 400px, (min-width: 768px) 33vw, 100vw"
               {...sanityDims(style.img, 400)}
               alt={`${style.label} example — Comic Strip Canvas`}
-              class="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+              class={`w-full h-full object-cover ${style.pos ?? ''} transition-transform duration-300 group-hover:scale-105`}
               loading="lazy"
             />
           </div>
