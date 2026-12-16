@@ -22,8 +22,12 @@ r = plausibleFaces(both);
 ok(r.dropped.length === 1 && r.detected.face.h === 900 && r.detected.faces.length === 1, 'real face kept, doubtful one dropped');
 
 // a large but unsure face is still set aside
-r = plausibleFaces({ height: 2000, faces: [{ h: 800, score: 0.5 }] });
+r = plausibleFaces({ height: 2000, faces: [{ h: 800, score: 0.4 }] });
 ok(r.dropped.length === 1, `score below ${FACE_MIN.score} is set aside`);
+
+// Paul Weller, 16 Dec 2026: a real face at 0.71 must stay
+r = plausibleFaces({ height: 5056, faces: [{ h: 756, score: 0.71 }] });
+ok(r.dropped.length === 0, 'Paul Weller: a 15% face at 0.71 is kept');
 
 // no height known (stubbed detector): size test skipped, score still applies
 r = plausibleFaces({ faces: [{ h: 10, score: 0.95 }] });

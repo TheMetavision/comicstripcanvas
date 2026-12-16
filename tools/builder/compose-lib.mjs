@@ -1293,11 +1293,13 @@ export function resolveSceneImages({ svg, recipe, keyPath, panelSource = new Map
  * a "face" in the hair or a pattern instead, and the layout then zooms the art
  * to fill the cover with it. Jules Winnfield, December 2026: a 72 px hit at
  * score 0.62 in a 3600 px picture, zoomed 2.8x onto his hair. Real cover faces
- * that day: 19-58% of the picture height, scores 0.91 and up.
+ * that day: 19-58% of the picture height, scores 0.91 and up; Paul Weller's
+ * real face scored 0.71, so the score limit sits well below that and size does
+ * most of the work.
  * A face below either limit is set aside, so the row lands on the no-face
  * path and gets flagged for placement instead of being zoomed onto nothing.
  */
-export const FACE_MIN = Object.freeze({ heightFrac: 0.06, score: 0.75 });
+export const FACE_MIN = Object.freeze({ heightFrac: 0.06, score: 0.5 });
 
 /** @returns {{ detected: object|null, dropped: object[] }} */
 export function plausibleFaces(detected, imageHeight = null) {
