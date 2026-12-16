@@ -70,6 +70,11 @@ const breadcrumbItems = [
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  {/* Fetch the main fonts alongside the CSS instead of after it, so headings
+      and body text draw in their real fonts on first paint (src/styles/fonts.css). */}
+  <link rel="preload" href="/fonts/Bangers-latin-1.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/RussoOne-latin-7.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/SourceSans3-latin-9.woff2" as="font" type="font/woff2" crossorigin />
   {season && (
     <>
       <meta name="csc-season" data-start={season.startDate} data-end={season.endDate} />

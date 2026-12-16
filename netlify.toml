@@ -450,3 +450,13 @@
     Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(self \"https://js.stripe.com\")"
     # Report-only for now: violations appear in the browser console; nothing is blocked.
     Content-Security-Policy-Report-Only = "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.sanity.io https://*.google-analytics.com https://*.googletagmanager.com; font-src 'self'; connect-src 'self' https://cdn.sanity.io https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; media-src 'self' https://cdn.sanity.io; frame-src https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+
+# ── Fonts ────────────────────────────────────────────────────────────────────
+# The woff2 files never change in place (a new font gets a new file name), so
+# browsers may keep them for a year without asking again. Without this Netlify
+# serves them "max-age=0, must-revalidate", every page load re-checks them, and
+# the text flashes in the fallback font until the check comes back.
+[[headers]]
+  for = "/fonts/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
